@@ -49,6 +49,7 @@ _DEFAULT_CALENDAR: dict[AssetType, str] = {
     AssetType.FUTURES: "CME",
     AssetType.CRYPTO: "24x7",
     AssetType.INDEX_US: "XNYS",
+    AssetType.RATES_US: "XNYS",
 }
 
 
@@ -196,10 +197,10 @@ class LibraryEntry(BaseModel):
         if self.asset_type is AssetType.OPTIONS:
             raise ValueError("options datasets use OptionsDataFetcher")
         if (
-            self.asset_type is AssetType.INDEX_US
+            self.asset_type in (AssetType.INDEX_US, AssetType.RATES_US)
             and self.resolution is not Resolution.ONE_DAY
         ):
-            raise ValueError("index_us supports only resolution 1d")
+            raise ValueError(f"{self.asset_type.value} supports only resolution 1d")
         expected = _DEFAULT_CALENDAR[self.asset_type]
         if self.calendar is None:
             self.calendar = expected

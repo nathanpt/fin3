@@ -514,8 +514,8 @@ def _validate_inputs(
     start: datetime,
     end: datetime,
 ) -> None:
-    if asset_type is AssetType.INDEX_US and resolution is not Resolution.ONE_DAY:
-        raise ValueError("index_us supports only resolution 1d")
+    if asset_type in (AssetType.INDEX_US, AssetType.RATES_US) and resolution is not Resolution.ONE_DAY:
+        raise ValueError(f"{asset_type.value} supports only resolution 1d")
     if asset_type is AssetType.OPTIONS:
         raise ValueError("options datasets use OptionsDataFetcher")
     if not symbols:

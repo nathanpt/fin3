@@ -137,6 +137,33 @@ class CboeConfig(BaseModel):
         return value.strip()
 
 
+class FredConfig(BaseModel):
+    """FRED CSV rate-series provider settings.
+
+    Serves daily **rate levels in percent per annum** for the risk-free series
+    ``DTB3`` (3-month Treasury bill secondary market rate, discount basis) and
+    ``SOFR`` (secured overnight financing rate) from FRED's public
+    ``fredgraph.csv`` endpoint. The endpoint is keyless and free to retrieve;
+    storage keeps using ``ClientConfig.minio``.
+    """
+
+    provider_type: Literal["fred"] = "fred"
+    base_url: str = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+    timeout: float = Field(default=30.0, gt=0)
+    cache_ttl_seconds: float = Field(default=300.0, gt=0)
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url_https(cls, value: str) -> str:
+        url = value.strip()
+        if not url:
+            raise ValueError("FRED base_url must be nonempty")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("FRED base_url must be an absolute HTTPS URL")
+        return url.rstrip("/")
+
+
 class EodhdOptionsConfig(BaseModel):
     """EODHD US options EOD provider settings (marketplace UnicornBay).
 
@@ -230,7 +257,7 @@ class EodhdOptionsConfig(BaseModel):
 
 ProviderConfig = Annotated[
     DatabentoConfig | MassiveConfig | BinanceConfig | YahooConfig | CboeConfig
-    | EodhdOptionsConfig,
+    | FredConfig | EodhdOptionsConfig,
     Field(discriminator="provider_type"),
 ]
 """Discriminated union of all supported provider config models.

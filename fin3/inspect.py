@@ -102,9 +102,10 @@ def inspect_library(
     calendar_strategy : CalendarStrategy or None
         Required when ``include_integrity=True`` to build the expected grid.
     asset_type : AssetType or None
-        Asset context; ``AssetType.INDEX_US`` counts null bars by missing
-        close (index observations legitimately carry volume 0) and passes
-        the context to integrity checks.
+        Asset context; close-only types (``AssetType.INDEX_US`` and
+        ``AssetType.RATES_US``) count null bars by missing close
+        (observations legitimately carry volume 0) and pass the context to
+        integrity checks.
 
     Raises
     ------
@@ -176,12 +177,9 @@ def _profile_symbol(
             "calendar_strategy is required when include_integrity=True"
         )
 
-    # When integrity is not needed, only read the minimum columns to reduce
-    # I/O. Index assets also need ``close``: their null bars are missing
-    # closes, not zero-volume rows (index volume is legitimately 0).
     if include_integrity:
         columns: list[str] | None = None
-    elif asset_type is AssetType.INDEX_US:
+    elif asset_type in (AssetType.INDEX_US, AssetType.RATES_US):
         columns = ["volume", "close"]
     else:
         columns = ["volume"]
@@ -205,7 +203,7 @@ def _profile_symbol(
     last_bar = df.index[-1]
     total_bars = len(df)
     has_volume = "volume" in df.columns
-    if asset_type is AssetType.INDEX_US and "close" in df.columns:
+    if asset_type in (AssetType.INDEX_US, AssetType.RATES_US) and "close" in df.columns:
         null_bars = int(df["close"].isna().sum())
     else:
         null_bars = int((df["volume"] == 0).sum()) if has_volume else 0

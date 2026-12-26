@@ -746,6 +746,11 @@ class ManifestRunner:
                         f"refresh would replace index observation at "
                         f"{stamp.isoformat()} with synthesized no-trade padding"
                     )
+                if dataset.asset_type is AssetType.RATES_US:
+                    raise DataValidationError(
+                        f"refresh would replace rate observation at "
+                        f"{stamp.isoformat()} with synthesized no-trade padding"
+                    )
                 raise DataValidationError(
                     f"refresh would replace positive-volume observation at "
                     f"{stamp.isoformat()} with synthesized no-trade padding"

@@ -12,6 +12,7 @@ from fin3.config.settings import (
     CboeConfig,
     ClientConfig,
     DatabentoConfig,
+    FredConfig,
     LockConfig,
     MinioConfig,
 )
@@ -1353,6 +1354,74 @@ class TestIndexDataSemantics:
                 provider="cboe",
                 resolution=Resolution.ONE_HOUR,
                 symbols=["VIX"],
+                start=datetime(2024, 1, 2, tzinfo=timezone.utc),
+                end=datetime(2024, 1, 3, tzinfo=timezone.utc),
+            )
+
+
+class TestRatesDataSemantics:
+    """Real get_data path for RATES_US/1d through LMDB: close-only negative
+    and zero rates survive, XNYS labels align, and non-session source rows
+    do not enter the aligned store."""
+
+    JAN_SESSIONS = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"]
+    JAN_RATES = [-0.05, 0.0, 0.10, 0.25]
+
+    @staticmethod
+    def _lib() -> str:
+        return library_name(AssetType.RATES_US, Resolution.ONE_DAY, "fred")
+
+    def _fetcher(self, storage: ArcticStorage) -> MarketDataFetcher:
+        fetcher = _make_fetcher(storage)
+        fetcher._config = ClientConfig(
+            minio=MinioConfig(endpoint="unused", access_key="t", secret_key="t"),
+            providers={"fred": FredConfig()},
+        )
+        mock_provider = _mock_provider()
+        mock_provider.fetch.return_value = _index_bars(
+            ["2024-01-01", *self.JAN_SESSIONS, "2024-01-06"],
+            [0.5, *self.JAN_RATES, 0.5],
+        )
+        fetcher._providers._providers = {"fred": mock_provider}
+        return fetcher
+
+    def test_rates_readback_preserves_negative_close_only_rows(
+        self, lmdb_storage: ArcticStorage
+    ) -> None:
+        fetcher = self._fetcher(lmdb_storage)
+        result = fetcher.get_data(
+            asset_type=AssetType.RATES_US,
+            provider="fred",
+            resolution=Resolution.ONE_DAY,
+            symbols=["DTB3"],
+            start=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            end=datetime(2024, 1, 5, 23, 59, 59, 999999, tzinfo=timezone.utc),
+        )
+        assert [t.isoformat() for t in result.index] == [
+            "2024-01-02T14:30:00+00:00",
+            "2024-01-03T14:30:00+00:00",
+            "2024-01-04T14:30:00+00:00",
+            "2024-01-05T14:30:00+00:00",
+        ]
+        assert result[("DTB3", "close")].tolist() == self.JAN_RATES
+        assert result[("DTB3", "volume")].eq(0.0).all()
+        stored = lmdb_storage.read(self._lib(), "DTB3")
+        assert stored is not None
+        assert stored["close"].tolist() == self.JAN_RATES
+        assert stored["volume"].eq(0.0).all()
+        frames = lmdb_storage.arctic[self._lib()].list_versions("DTB3")
+        assert len(frames) >= 1
+
+    def test_non_daily_rates_rejected_before_any_fetch(
+        self, lmdb_storage: ArcticStorage
+    ) -> None:
+        fetcher = self._fetcher(lmdb_storage)
+        with pytest.raises(ValueError, match="rates_us supports only resolution 1d"):
+            fetcher.get_data(
+                asset_type=AssetType.RATES_US,
+                provider="fred",
+                resolution=Resolution.ONE_HOUR,
+                symbols=["DTB3"],
                 start=datetime(2024, 1, 2, tzinfo=timezone.utc),
                 end=datetime(2024, 1, 3, tzinfo=timezone.utc),
             )

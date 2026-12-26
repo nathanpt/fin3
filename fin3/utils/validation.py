@@ -97,8 +97,8 @@ def validate_storage_artifact(
 
     The artifact must conform to the NaN semantics: for traded bars, volume=0
     implies all OHLC NaN and volume>0 implies no NaN in any OHLCV column; for
-    index rows (``asset_type=AssetType.INDEX_US``), volume must be exactly 0
-    with either all or no OHLC populated. Prices and volume must be
-    non-negative.
+    close-only rows (``AssetType.INDEX_US`` and ``AssetType.RATES_US``),
+    volume must be exactly 0 with either all or no OHLC populated. Prices and
+    volume must be non-negative except rate values, which may be negative.
     """
     _validate(df, resolution, "stage2", _STAGE2_ERROR_TYPES, asset_type=asset_type)

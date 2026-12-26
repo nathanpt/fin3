@@ -41,14 +41,20 @@ _OUTLIER_THRESHOLD = 8.0
 _OUTLIER_SCALE = 0.6744897501960817
 
 
+def _is_close_only(asset_type: AssetType | None) -> bool:
+    return asset_type in (AssetType.INDEX_US, AssetType.RATES_US)
+
+
 @dataclass(frozen=True)
 class RuleContext:
     """Evaluation context for one rule pass over a frame.
 
     ``asset_type`` carries the asset context (``None`` keeps traded-bar
     semantics). Only the volume-dependent interpretation differs for
-    ``AssetType.INDEX_US`` — index observations legitimately carry volume 0 —
-    every structural rule is identical.
+    close-only observations (``AssetType.INDEX_US`` and
+    ``AssetType.RATES_US``), which legitimately carry volume 0; every
+    structural rule is identical. Rate values may be negative, so the
+    negative-price rule does not apply to ``AssetType.RATES_US``.
     """
 
     resolution: Resolution
@@ -112,13 +118,13 @@ def _partial_ohlcv_mask(
     """Rows where some OHLC cells are missing.
 
     Traded-bar contexts (default) require positive volume, mirroring the
-    historical detection. Index contexts flag any row with some but not all
-    OHLC present — a missing close is also found, all-NaN padding is not a
-    partial observation, and volume plays no role.
+    historical detection. Close-only contexts flag any row with some but not
+    all OHLC present — a missing close is also found, all-NaN padding is not
+    a partial observation, and volume plays no role.
     """
     ohlc = [c for c in _OHLC if c in df.columns]
     ohlc_na = df[ohlc].isna()
-    if asset_type is AssetType.INDEX_US:
+    if _is_close_only(asset_type):
         return ohlc_na.any(axis=1) & ~ohlc_na.all(axis=1)
     return (df["volume"] > 0) & ohlc_na.any(axis=1)
 
@@ -207,7 +213,7 @@ def _nan_volume_findings(df: pd.DataFrame, ctx: RuleContext) -> tuple[Finding, .
 
 
 def _negative_price_findings(df: pd.DataFrame, ctx: RuleContext) -> tuple[Finding, ...]:
-    if len(df) == 0:
+    if len(df) == 0 or ctx.asset_type is AssetType.RATES_US:
         return ()
     ohlc = [c for c in _OHLC if c in df.columns]
     if not ohlc:
@@ -251,17 +257,14 @@ def _nan_semantics_findings(df: pd.DataFrame, ctx: RuleContext) -> tuple[Finding
     all_nan = ohlc_na.all(axis=1)
 
     findings: list[Finding] = []
-    if ctx.asset_type is AssetType.INDEX_US:
-        # Index observations carry volume exactly 0 and all-or-nothing OHLC.
-        # A populated close with any missing sibling cell is a corruption
-        # signal, not a partial write; nonzero volume is equally impossible.
+    if _is_close_only(ctx.asset_type):
         nonzero = vol != 0
         count = int(nonzero.sum())
         if count > 0:
             findings.append(
                 Finding(
                     f"{count} bar(s) with volume != 0 "
-                    "(index observations carry volume exactly 0)",
+                    "(close-only observations carry volume exactly 0)",
                     df.index[_first_position(nonzero)],
                 )
             )
@@ -305,13 +308,9 @@ def _ohlcv_violation_findings(df: pd.DataFrame, ctx: RuleContext) -> tuple[Findi
         return ()
     o, h, low_, c = df["open"], df["high"], df["low"], df["close"]
     complete = o.notna() & h.notna() & low_.notna() & c.notna()
-    if ctx.scope == "stage1" or ctx.asset_type is AssetType.INDEX_US:
+    if ctx.scope == "stage1" or _is_close_only(ctx.asset_type):
         eligible = complete
     else:
-        # Stage 2 and audit judge the traded-bar storage contract: only
-        # positive-volume rows must satisfy OHLC consistency. Zero-volume
-        # populated traded rows are covered by nan_semantics. Index rows are
-        # always checked — their volume is legitimately zero.
         eligible = complete & (df["volume"] > 0)
     ok = (low_ <= o) & (o <= h) & (low_ <= c) & (c <= h)
     bad = eligible & ~ok
@@ -338,7 +337,7 @@ def _partial_ohlcv_findings(df: pd.DataFrame, ctx: RuleContext) -> tuple[Finding
         return ()
     partial = _partial_ohlcv_mask(df, ctx.asset_type)
     positions = np.flatnonzero(partial.to_numpy())[:3]
-    if ctx.asset_type is AssetType.INDEX_US:
+    if _is_close_only(ctx.asset_type):
         return tuple(
             Finding(
                 f"some but not all OHLC present at {df.index[pos]}",
@@ -402,7 +401,7 @@ def _statistical_outlier_mask(
     close = df["close"].to_numpy(dtype=float)
     volume = df["volume"].to_numpy(dtype=float)
     usable = np.isfinite(close) & (close > 0) & np.isfinite(volume)
-    if asset_type is not AssetType.INDEX_US:
+    if not _is_close_only(asset_type):
         usable &= volume > 0
 
     eligible = np.zeros(len(df), dtype=bool)
@@ -510,8 +509,9 @@ RULES: tuple[Rule, ...] = (
         severity="error",
         description=(
             "Inconsistent NaN semantics. Traded bars: volume>0 with NaN "
-            "OHLC, or volume=0 with non-NaN OHLC. Index rows (index_us): "
-            "volume must be exactly 0 with either all or no OHLC populated."
+            "OHLC, or volume=0 with non-NaN OHLC. Close-only rows "
+            "(index_us, rates_us): volume must be exactly 0 with either all "
+            "or no OHLC populated."
         ),
         scopes=_STAGE2_AUDIT,
         predicate=_nan_semantics_findings,

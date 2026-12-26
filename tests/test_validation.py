@@ -298,3 +298,23 @@ class TestIndexContextValidation:
         df.loc[pd.Timestamp("2024-01-04T14:30:00Z")] = [np.nan] * 4 + [0.0]
         df = df.sort_index()
         validate_storage_artifact(df, Resolution.ONE_DAY, asset_type=AssetType.INDEX_US)
+
+    def test_negative_rate_rows_pass_rates_context(self) -> None:
+        df = _index_rows()
+        df.iloc[:, :4] = -0.05
+        validate_raw_provider_data(df, Resolution.ONE_DAY, asset_type=AssetType.RATES_US)
+        validate_storage_artifact(df, Resolution.ONE_DAY, asset_type=AssetType.RATES_US)
+
+    def test_negative_rate_rows_rejected_without_rates_context(self) -> None:
+        df = _index_rows()
+        df.iloc[:, :4] = -0.05
+        with pytest.raises(DataValidationError) as excinfo:
+            validate_raw_provider_data(df, Resolution.ONE_DAY)
+        assert excinfo.value.rule == "negative_price"
+
+    def test_nonzero_volume_rate_row_rejected_stage2(self) -> None:
+        df = _index_rows()
+        df.iloc[1, df.columns.get_loc("volume")] = 1.0
+        with pytest.raises(DataValidationError) as excinfo:
+            validate_storage_artifact(df, Resolution.ONE_DAY, asset_type=AssetType.RATES_US)
+        assert excinfo.value.rule == "nan_semantics"

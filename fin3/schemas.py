@@ -36,6 +36,7 @@ class AssetType(str, Enum):
     CRYPTO = "crypto"
     FUTURES = "futures"
     INDEX_US = "index_us"
+    RATES_US = "rates_us"
     OPTIONS = "options"
 
     @property
@@ -60,6 +61,10 @@ class AssetType(str, Enum):
             # on equity-session stamps. It is NOT a claim that the index
             # trades on NYSE.
             AssetType.INDEX_US: "XNYS",
+            # XNYS is an explicit equity-session alignment proxy for US rate
+            # series; it is NOT a claim that the rate publishes only on
+            # sessions or that its source calendar is NYSE.
+            AssetType.RATES_US: "XNYS",
             # XNYS for options is ONLY a session-label proxy used to classify
             # whether an observation date looks like an equity session. It is
             # NOT an options closing-time claim and never reindexes chains
@@ -130,6 +135,7 @@ def library_name(asset_type: AssetType, resolution: Resolution, provider: str) -
         AssetType.CRYPTO: "crypto",
         AssetType.FUTURES: "futures",
         AssetType.INDEX_US: "indices",
+        AssetType.RATES_US: "rates",
     }
     if asset_type not in _ASSET_PREFIX:
         raise ValueError(f"unsupported asset type {asset_type.value!r} for bar libraries")
@@ -142,10 +148,11 @@ def observation_mask(
 ) -> pd.Series:
     """Return the boolean mask of observed (non-padding) bars in *df*.
 
-    US-index observations are identified by a populated ``close``: published
-    index levels legitimately carry volume 0, so volume cannot distinguish
-    an observation from synthesized padding there. Every other — and the
-    default — context keeps the traded-volume convention: ``volume > 0``.
+    Close-only observations (US indexes and US rate series) are identified by
+    a populated ``close``: published index levels and rate values legitimately
+    carry volume 0, so volume cannot distinguish an observation from
+    synthesized padding there. Every other — and the default — context keeps
+    the traded-volume convention: ``volume > 0``.
 
     Call only after the required columns (``close``/``volume``) are
     established on *df*.
@@ -155,7 +162,7 @@ def observation_mask(
     """
     if asset_type is AssetType.OPTIONS:
         raise ValueError("options data requires validate_chain_frame")
-    if asset_type is AssetType.INDEX_US:
+    if asset_type in (AssetType.INDEX_US, AssetType.RATES_US):
         return df["close"].notna()
     return df["volume"] > 0
 

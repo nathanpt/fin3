@@ -174,6 +174,7 @@ def _register_builtin_providers() -> None:
         "yfinance",
         "massive",
         "cboe",
+        "fred",
         "eodhd_options",
     ):
         import_module(f"fin3.providers.{module_name}")

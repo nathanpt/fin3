@@ -80,9 +80,10 @@ def check_integrity(
     resolution : Resolution
         Expected bar resolution.
     asset_type : AssetType or None
-        Asset context; ``AssetType.INDEX_US`` selects the index volume
-        interpretation (observations carry volume 0 and are judged by close
-        presence). ``AssetType.OPTIONS`` short-circuits: bar rules do not
+        Asset context; ``AssetType.INDEX_US`` and ``AssetType.RATES_US``
+        select the close-only interpretation (observations carry volume 0 and
+        are judged by close presence; rate values may be negative).
+        ``AssetType.OPTIONS`` short-circuits: bar rules do not
         apply to chains, and the report carries a single
         ``unsupported_asset_type`` issue instead of evaluating them.
 

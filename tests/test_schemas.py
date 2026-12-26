@@ -75,6 +75,13 @@ class TestAssetType:
             == "indices-1d-cboe"
         )
 
+    def test_rates_us_library_name_and_mic(self) -> None:
+        assert (
+            library_name(AssetType.RATES_US, Resolution.ONE_DAY, "fred")
+            == "rates-1d-fred"
+        )
+        assert AssetType.RATES_US.mic_code == "XNYS"
+
     def test_index_us_daily_grid_on_session_open(self) -> None:
         """Daily index grids reuse the XNYS session-open labels (14:30 UTC)
         and skip non-sessions (2024-01-06/07 is a weekend)."""
@@ -130,6 +137,15 @@ class TestObservationMask:
     def test_empty_frame_yields_empty_mask(self) -> None:
         mask = observation_mask(empty_ohlcv(), asset_type=AssetType.INDEX_US)
         assert mask.tolist() == []
+
+    def test_rates_context_uses_close_presence(self) -> None:
+        frame = self._frame()
+        frame["open"] = [-0.05, 0.10, np.nan]
+        frame["high"] = [-0.05, 0.10, np.nan]
+        frame["low"] = [-0.05, 0.10, np.nan]
+        frame["close"] = [-0.05, 0.10, np.nan]
+        mask = observation_mask(frame, asset_type=AssetType.RATES_US)
+        assert mask.tolist() == [True, True, False]
 
 
 class TestResolution:
