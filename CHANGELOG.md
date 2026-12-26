@@ -3,6 +3,29 @@
 All notable changes to fin3 are documented here. Versions follow 0.x minor
 bumps for new features; dates are UTC.
 
+## Unreleased
+
+### Added
+
+- **Daily bar coverage contract v1 (`feat-025`, ADR 0009)**:
+  `fin3.coverage.build_coverage_report(storage, library, window_start,
+  window_end, *, lifecycle_source="fin3-metadata")` computes an immutable,
+  content-addressed (`cov1-<sha256>`) `CoverageReport` on demand from stored
+  canonical daily OHLCV bars, the exchange/continuous calendar, and optional
+  `fin3-metadata` lifecycle rows. Read-only (`list_symbols`/`read` only; never
+  writes), supports `equities-1d-*`, `indices-1d-*` and `rates-1d-*`
+  (close-only observation rule), `crypto-1d-*` (continuous calendar), and
+  `futures-1d-*` (CME sessions), and fails closed on options, raw-schema,
+  intraday, and non-canonical frames/windows. `fin3.coverage_schemas` defines
+  frozen `CoverageReport`, `CoverageTotals`, `SymbolCoverageSummary`, and
+  `SessionCoverageRecord` models with `to_json()` and `to_dataframe()`
+  methods; `fin3.coverage` exposes `symbol_summary()` and `missing_sessions()`
+  query helpers. Policy/quarantine, cross-venue reconciliation, CLI commands,
+  and package-level `fin3/__init__.py` exports are deliberately out of v1;
+  import from `fin3.coverage` / `fin3.coverage_schemas`.
+- **`CoverageError`** in `fin3.exceptions` (subclass of `Fin3Error`) for
+  unsupported coverage inputs and failed daily coverage contract checks.
+
 ## 0.5.0 — 2026-11-23
 
 ### Added

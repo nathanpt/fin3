@@ -76,6 +76,10 @@ class BoundaryMismatchError(DataValidationError):
         self.actual_end = actual_end
 
 
+class CoverageError(Fin3Error):
+    """Unsupported coverage input or failed daily coverage contract check."""
+
+
 class CostLimitExceededError(Fin3Error):
     """Estimated download cost exceeds the configured max_cost limit."""
 

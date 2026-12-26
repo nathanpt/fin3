@@ -3,6 +3,7 @@
 from fin3.exceptions import (
     BoundaryMismatchError,
     ConfigurationError,
+    CoverageError,
     DataValidationError,
     Fin3Error,
     ProviderError,
@@ -24,6 +25,7 @@ class TestExceptionHierarchy:
             DataValidationError,
             SchemaValidationError,
             BoundaryMismatchError,
+            CoverageError,
         ):
             assert issubclass(exc_cls, Fin3Error)
 
@@ -58,6 +60,7 @@ class TestExceptionHierarchy:
             ProviderError,
             StorageError,
             DataValidationError,
+            CoverageError,
         ):
             try:
                 raise exc_cls("test")
