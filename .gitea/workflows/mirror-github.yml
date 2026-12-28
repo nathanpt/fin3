@@ -1,0 +1,51 @@
+name: Mirror to GitHub
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: mirror-github
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure GitHub deploy key
+        env:
+          GH_MIRROR_SSH_KEY_B64: ${{ secrets.GH_MIRROR_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s' "$GH_MIRROR_SSH_KEY_B64" | base64 -d > "$HOME/.ssh/fin3-mirror"
+          chmod 600 "$HOME/.ssh/fin3-mirror"
+          ssh-keyscan -t ed25519 github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null
+          chmod 644 "$HOME/.ssh/known_hosts"
+
+      - name: Mirror main and tags to GitHub
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          git fetch --force origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
+          if git remote get-url github >/dev/null 2>&1; then
+            git remote set-url github git@github.com:nathanpt/fin3.git
+          else
+            git remote add github git@github.com:nathanpt/fin3.git
+          fi
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/fin3-mirror -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+          export GIT_TERMINAL_PROMPT=0
+          git push github refs/remotes/origin/main:refs/heads/main
+          git push github --tags
+
+      - name: Remove deploy key
+        if: always()
+        run: rm -f "$HOME/.ssh/fin3-mirror"
