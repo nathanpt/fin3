@@ -1,14 +1,18 @@
 """Tests for configuration loading."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from fin3.cli import _collect_secrets
 from fin3.config.settings import (
     BinanceConfig,
     CboeConfig,
     ClientConfig,
     DatabentoConfig,
     EodhdOptionsConfig,
+    LockConfig,
     MassiveConfig,
     MinioConfig,
     YahooConfig,
@@ -275,3 +279,143 @@ class TestCboeConfig:
             providers={"cboe": CboeConfig()},
         )
         assert type(config.providers["cboe"]) is CboeConfig
+
+
+class TestLocalStorageConfig:
+    """Zero-infrastructure local storage configuration and factories."""
+
+    def test_empty_config_without_env_raises_validation_error(self) -> None:
+        with pytest.raises(ValidationError, match="Configure either 'minio' or 'storage_uri'"):
+            ClientConfig()
+
+    def test_storage_uri_lmdb_from_env_without_minio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FIN3_STORAGE_URI", "lmdb:///tmp/foo")
+        config = ClientConfig()
+        assert config.minio is None
+        assert config.storage_uri == "lmdb:///tmp/foo"
+
+    def test_storage_uri_memory_from_env_without_minio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FIN3_STORAGE_URI", "  mem://  ")
+        config = ClientConfig()
+        assert config.minio is None
+        assert config.storage_uri == "mem://"
+
+    def test_from_env_loads_minio_and_storage_uri(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("FIN3_MINIO__ENDPOINT", "localhost:9000")
+        monkeypatch.setenv("FIN3_MINIO__ACCESS_KEY", "ak")
+        monkeypatch.setenv("FIN3_MINIO__SECRET_KEY", "sk")
+        minio_cfg = ClientConfig.from_env()
+        assert minio_cfg.minio is not None
+        assert minio_cfg.minio.endpoint == "localhost:9000"
+        assert minio_cfg.storage_uri is None
+
+        monkeypatch.delenv("FIN3_MINIO__ENDPOINT")
+        monkeypatch.delenv("FIN3_MINIO__ACCESS_KEY")
+        monkeypatch.delenv("FIN3_MINIO__SECRET_KEY")
+        monkeypatch.setenv("FIN3_STORAGE_URI", "lmdb:///tmp/from-env")
+        lmdb_cfg = ClientConfig.from_env()
+        assert lmdb_cfg.minio is None
+        assert lmdb_cfg.storage_uri == "lmdb:///tmp/from-env"
+
+    def test_from_env_reads_explicit_env_file(
+        self, tmp_path: Path
+    ) -> None:
+        env_file = tmp_path / "custom.env"
+        env_file.write_text("FIN3_STORAGE_URI=mem://\n", encoding="utf-8")
+        config = ClientConfig.from_env(env_file=env_file)
+        assert config.minio is None
+        assert config.storage_uri == "mem://"
+
+    def test_specifying_both_minio_and_storage_uri_rejected(self) -> None:
+        with pytest.raises(
+            ValidationError, match="Specify either 'minio' or 'storage_uri', not both"
+        ):
+            ClientConfig(
+                minio=MinioConfig(
+                    endpoint="localhost:9000", access_key="a", secret_key="b"
+                ),
+                storage_uri="mem://",
+            )
+
+    @pytest.mark.parametrize(
+        "bad_uri",
+        [
+            "",
+            "   ",
+            "lmdb://",
+            "lmdb://   ",
+            "s3://bucket",
+            "http://foo",
+            "mem://extra",
+        ],
+    )
+    def test_invalid_storage_uri_rejected(self, bad_uri: str) -> None:
+        with pytest.raises(ValidationError, match="lmdb://<path>.*mem://"):
+            ClientConfig(storage_uri=bad_uri)
+
+    def test_from_lmdb_ignores_minio_and_provider_env_vars(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".env").write_text(
+            "FIN3_MINIO__ENDPOINT=dotenv:9000\n"
+            "FIN3_MINIO__ACCESS_KEY=ak\n"
+            "FIN3_MINIO__SECRET_KEY=sk\n"
+            "FIN3_PROVIDERS__CBOE__PROVIDER_TYPE=cboe\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("FIN3_MINIO__ENDPOINT", "localhost:9000")
+        monkeypatch.setenv("FIN3_MINIO__ACCESS_KEY", "minioadmin")
+        monkeypatch.setenv("FIN3_MINIO__SECRET_KEY", "minioadmin")
+        monkeypatch.setenv("FIN3_PROVIDERS__DATABENTO__PROVIDER_TYPE", "databento")
+        monkeypatch.setenv("FIN3_PROVIDERS__DATABENTO__API_KEY", "env-secret")
+        monkeypatch.setenv("FIN3_STORAGE_URI", "mem://")
+
+        lmdb_dir = tmp_path / "fin3-data"
+        config = ClientConfig.from_lmdb(lmdb_dir)
+        assert config.minio is None
+        assert config.storage_uri == f"lmdb://{lmdb_dir}"
+        assert config.providers == {}
+        assert config.log_level == "INFO"
+        assert config.log_format == "json"
+
+    def test_from_memory_ignores_minio_and_provider_env_vars(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FIN3_MINIO__ENDPOINT", "localhost:9000")
+        monkeypatch.setenv("FIN3_MINIO__ACCESS_KEY", "minioadmin")
+        monkeypatch.setenv("FIN3_MINIO__SECRET_KEY", "minioadmin")
+        monkeypatch.setenv("FIN3_PROVIDERS__DATABENTO__PROVIDER_TYPE", "databento")
+        monkeypatch.setenv("FIN3_PROVIDERS__DATABENTO__API_KEY", "env-secret")
+        monkeypatch.setenv("FIN3_STORAGE_URI", "lmdb:///tmp/other")
+
+        config = ClientConfig.from_memory(
+            providers={"yahoo": YahooConfig()},
+            lock=LockConfig(enabled=False),
+            log_level="DEBUG",
+            log_format="console",
+        )
+        assert config.minio is None
+        assert config.storage_uri == "mem://"
+        assert list(config.providers) == ["yahoo"]
+        assert config.lock.enabled is False
+        assert config.log_level == "DEBUG"
+        assert config.log_format == "console"
+
+    @pytest.mark.parametrize("bad_path", ["", "   "])
+    def test_from_lmdb_rejects_empty_path(self, bad_path: str) -> None:
+        with pytest.raises(ValueError, match="must not be empty"):
+            ClientConfig.from_lmdb(bad_path)
+
+    def test_collect_secrets_handles_local_config_without_minio(self) -> None:
+        config = ClientConfig.from_memory(
+            providers={"databento": DatabentoConfig(api_key="SECRET-KEY-123")}
+        )
+        assert _collect_secrets(config) == ["SECRET-KEY-123"]

@@ -1,12 +1,14 @@
 """End-to-end tests for MarketDataFetcher."""
 
+import logging
+import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
-import sys
+import structlog
 
 from fin3.config.settings import (
     CboeConfig,
@@ -46,6 +48,7 @@ def _make_fetcher(storage: ArcticStorage) -> MarketDataFetcher:
     fetcher._providers._providers = {}
     fetcher._providers._configs = {}
     fetcher._metadata = MetadataStore(storage)
+    fetcher._monitor = False
     return fetcher
 
 
@@ -379,6 +382,7 @@ class TestMonitoringWiring:
             symbols=["BTC-USD"],
             start=datetime(2024, 1, 1, tzinfo=timezone.utc),
             end=datetime(2024, 1, 1, 23, 0, tzinfo=timezone.utc),
+            monitor=True,
         )
 
         assert isinstance(result, pd.DataFrame)
@@ -394,6 +398,327 @@ class TestMonitoringWiring:
         metrics = created[0]._build_metrics()
         assert metrics.fetch_count == counter.fetch_count
         assert metrics.network_bytes == counter.total_bytes
+
+    def test_monitoring_off_by_default(
+        self,
+        lmdb_storage: ArcticStorage,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Default get_data never instantiates ResourceTracker, never
+        monkey-patches provider.fetch, and writes nothing to stderr — even
+        when TMUX is set."""
+        bars = make_ohlcv("2024-01-01 00:00", periods=24, freq="1h")
+        fetch_identity_during_call: list[bool] = []
+
+        class _StubProvider:
+            def __init__(self) -> None:
+                self.original_fetch = self.fetch
+
+            def get_instrument_bounds(
+                self, symbol: str
+            ) -> dict[str, datetime | None]:
+                return {"ipo_date": None, "delist_date": None}
+
+            def fetch(self, **kwargs: object) -> pd.DataFrame:
+                # If ResourceTracker had monkey-patched self.fetch on the
+                # instance, self.fetch would no longer equal the original
+                # bound method.
+                fetch_identity_during_call.append(self.fetch == self.original_fetch)
+                return bars
+
+        provider = _StubProvider()
+        fetcher = _make_fetcher(lmdb_storage)
+        fetcher._providers._providers = {"databento": provider}
+
+        def _forbid_tracker(*args: object, **kwargs: object) -> object:
+            pytest.fail("ResourceTracker must not be instantiated by default")
+
+        monkeypatch.setattr("fin3.core.ResourceTracker", _forbid_tracker)
+        monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1234,0")
+        # Drain any prior stderr before the call under test.
+        capsys.readouterr()
+
+        result = fetcher.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            end=datetime(2024, 1, 1, 23, 0, tzinfo=timezone.utc),
+        )
+
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert fetch_identity_during_call and all(fetch_identity_during_call)
+        assert provider.fetch == provider.original_fetch
+        pd.testing.assert_series_equal(
+            result[("BTC-USD", "close")],
+            bars["close"],
+            check_freq=False,
+            check_names=False,
+        )
+
+    def test_monitoring_opt_in_via_init_and_per_call_override(
+        self, lmdb_storage: ArcticStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """monitor=True on MarketDataFetcher enables ResourceTracker by
+        default; per-call monitor=False overrides it."""
+        bars = make_ohlcv("2024-01-01 00:00", periods=24, freq="1h")
+        lmdb_storage.write("crypto-1h-databento", "BTC-USD", bars)
+
+        created: list[ResourceTracker] = []
+        real_init = ResourceTracker.__init__
+
+        class CapturingTracker(ResourceTracker):
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                real_init(self, *args, **kwargs)
+                created.append(self)
+
+        monkeypatch.setattr("fin3.core.ResourceTracker", CapturingTracker)
+        monkeypatch.delenv("TMUX", raising=False)
+
+        fetcher = MarketDataFetcher(
+            ClientConfig.from_memory(),
+            storage=lmdb_storage,
+            monitor=True,
+        )
+        args = dict(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            end=datetime(2024, 1, 1, 23, 0, tzinfo=timezone.utc),
+        )
+
+        # Inherits monitor=True from fetcher.__init__
+        first = fetcher.get_data(**args)  # type: ignore[arg-type]
+        assert len(created) == 1
+        assert len(first) == 24
+
+        # Per-call monitor=False suppresses ResourceTracker instantiation
+        second = fetcher.get_data(**args, monitor=False)  # type: ignore[arg-type]
+        assert len(created) == 1
+        pd.testing.assert_frame_equal(first, second)
+
+
+class TestLibraryHygiene:
+    """Library-first hygiene: no global logging takeover, local storage
+    configs, and clean storage= injection without private attributes."""
+
+    def test_init_does_not_take_over_global_logging(self) -> None:
+        """Constructing MarketDataFetcher must leave the root logger level,
+        handlers, and structlog configuration untouched."""
+        root = logging.getLogger()
+        orig_level = root.level
+        orig_handlers = list(root.handlers)
+        sentinel = logging.NullHandler()
+        try:
+            root.setLevel(logging.CRITICAL)
+            root.addHandler(sentinel)
+            before_level = root.level
+            before_handlers = list(root.handlers)
+            before_structlog = structlog.get_config()
+
+            MarketDataFetcher(
+                ClientConfig.from_memory(log_level="DEBUG", log_format="console")
+            )
+
+            assert root.level == before_level
+            assert list(root.handlers) == before_handlers
+            assert sentinel in root.handlers
+            assert structlog.get_config() == before_structlog
+        finally:
+            if sentinel in root.handlers:
+                root.removeHandler(sentinel)
+            root.setLevel(orig_level)
+            root.handlers[:] = orig_handlers
+
+    def test_local_lmdb_config_reads_and_writes_without_minio(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """MarketDataFetcher(ClientConfig.from_lmdb(...)) constructs and
+        persists data through get_data() with no private attribute hacks."""
+        bars = make_ohlcv("2024-01-01 00:00", periods=24, freq="1h")
+        fetch_calls = 0
+
+        class _LocalStubProvider:
+            def __init__(self, config: object) -> None:
+                self.config = config
+
+            def get_instrument_bounds(
+                self, symbol: str
+            ) -> dict[str, datetime | None]:
+                return {"ipo_date": None, "delist_date": None}
+
+            def fetch(self, **kwargs: object) -> pd.DataFrame:
+                nonlocal fetch_calls
+                fetch_calls += 1
+                return bars
+
+        monkeypatch.setitem(
+            ProviderRegistry._PROVIDER_MAP, "databento", _LocalStubProvider
+        )
+        lmdb_path = tmp_path / "lmdb"
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 1, 23, 0, tzinfo=timezone.utc)
+
+        writer = MarketDataFetcher(
+            ClientConfig.from_lmdb(
+                lmdb_path,
+                providers={"databento": DatabentoConfig(api_key="test_key")},
+            )
+        )
+        written = writer.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=start,
+            end=end,
+        )
+        assert fetch_calls >= 1
+        pd.testing.assert_series_equal(
+            written[("BTC-USD", "close")],
+            bars["close"],
+            check_freq=False,
+            check_names=False,
+        )
+
+        # Fresh fetcher on the same LMDB path with no providers configured
+        # reads the persisted bars directly from storage.
+        reader = MarketDataFetcher(ClientConfig.from_lmdb(lmdb_path))
+        read_back = reader.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=start,
+            end=end,
+        )
+        pd.testing.assert_frame_equal(written, read_back)
+
+    def test_local_memory_config_reads_and_writes_without_minio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """MarketDataFetcher(ClientConfig.from_memory()) constructs cleanly
+        and serves repeat get_data() calls from in-memory storage."""
+        bars = make_ohlcv("2024-01-01 00:00", periods=24, freq="1h")
+        fetch_calls = 0
+
+        class _MemoryStubProvider:
+            def __init__(self, config: object) -> None:
+                self.config = config
+
+            def get_instrument_bounds(
+                self, symbol: str
+            ) -> dict[str, datetime | None]:
+                return {"ipo_date": None, "delist_date": None}
+
+            def fetch(self, **kwargs: object) -> pd.DataFrame:
+                nonlocal fetch_calls
+                fetch_calls += 1
+                return bars
+
+        monkeypatch.setitem(
+            ProviderRegistry._PROVIDER_MAP, "databento", _MemoryStubProvider
+        )
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 1, 23, 0, tzinfo=timezone.utc)
+
+        # Also verify bare ClientConfig.from_memory() constructs cleanly.
+        bare = MarketDataFetcher(ClientConfig.from_memory())
+        assert bare is not None
+
+        fetcher = MarketDataFetcher(
+            ClientConfig.from_memory(
+                providers={"databento": DatabentoConfig(api_key="test_key")},
+            )
+        )
+        first = fetcher.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=start,
+            end=end,
+        )
+        calls_after_first = fetch_calls
+        assert calls_after_first >= 1
+
+        second = fetcher.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=start,
+            end=end,
+        )
+        assert fetch_calls == calls_after_first
+        pd.testing.assert_frame_equal(first, second)
+
+    def test_storage_injection_uses_passed_backend_without_minio(
+        self, lmdb_storage: ArcticStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """MarketDataFetcher(config, storage=lmdb_storage) reads and writes
+        through the injected backend instead of connecting to config.minio."""
+        bars = make_ohlcv("2024-01-01 00:00", periods=24, freq="1h")
+        fetch_calls = 0
+
+        class _InjectedStubProvider:
+            def __init__(self, config: object) -> None:
+                self.config = config
+
+            def get_instrument_bounds(
+                self, symbol: str
+            ) -> dict[str, datetime | None]:
+                return {"ipo_date": None, "delist_date": None}
+
+            def fetch(self, **kwargs: object) -> pd.DataFrame:
+                nonlocal fetch_calls
+                fetch_calls += 1
+                return bars
+
+        monkeypatch.setitem(
+            ProviderRegistry._PROVIDER_MAP, "databento", _InjectedStubProvider
+        )
+        config = ClientConfig(
+            minio=MinioConfig(
+                endpoint="unreachable.invalid:0",
+                access_key="unused",
+                secret_key="unused",
+            ),
+            providers={"databento": DatabentoConfig(api_key="test_key")},
+            _env_file=None,
+        )
+        fetcher = MarketDataFetcher(config, storage=lmdb_storage)
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 1, 23, 0, tzinfo=timezone.utc)
+
+        first = fetcher.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=start,
+            end=end,
+        )
+        calls_after_first = fetch_calls
+        stored = lmdb_storage.read("crypto-1h-databento", "BTC-USD")
+        assert stored is not None
+        pd.testing.assert_frame_equal(stored, bars, check_freq=False)
+
+        second = fetcher.get_data(
+            asset_type=AssetType.CRYPTO,
+            provider="databento",
+            resolution=Resolution.ONE_HOUR,
+            symbols=["BTC-USD"],
+            start=start,
+            end=end,
+        )
+        assert fetch_calls == calls_after_first
+        pd.testing.assert_frame_equal(first, second)
 
 
 class TestEmptyDataGuard:

@@ -9,8 +9,8 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from fin3.config.settings import LockConfig, MinioConfig
-from fin3.exceptions import StorageError
+from fin3.config.settings import ClientConfig, LockConfig, MinioConfig
+from fin3.exceptions import ConfigurationError, StorageError
 from fin3.storage.arctic import ArcticStorage, _S3_LIB_NAME, _suppress_blockmanager_warning
 from tests.conftest import make_ohlcv
 from tests.test_defrag import fragment_symbol_with_updates
@@ -653,3 +653,69 @@ class TestInMemoryStorage:
             assert any(lock_dir.glob("*.lock"))
         else:
             assert not any(lock_dir.glob("*.lock"))
+
+
+class TestStorageFromConfig:
+    """ArcticStorage.from_config dispatches cleanly across lmdb, mem, and minio."""
+
+    def test_from_config_lmdb_roundtrip(self, tmp_path) -> None:
+        lmdb_dir = tmp_path / "lmdb-store"
+        config = ClientConfig.from_lmdb(lmdb_dir)
+        storage = ArcticStorage.from_config(config)
+        df = make_ohlcv("2024-01-02 09:30", periods=5, freq="1min")
+        storage.write("equities-1m-yahoo", "AAPL", df)
+
+        result = storage.read("equities-1m-yahoo", "AAPL")
+        assert result is not None
+        pd.testing.assert_frame_equal(result, df, check_exact=True, check_freq=False)
+
+    def test_from_config_memory_roundtrip(self) -> None:
+        config = ClientConfig.from_memory()
+        storage = ArcticStorage.from_config(config)
+        df = make_ohlcv("2024-01-02 09:30", periods=5, freq="1min")
+        storage.write("equities-1m-yahoo", "MSFT", df)
+
+        result = storage.read("equities-1m-yahoo", "MSFT")
+        assert result is not None
+        pd.testing.assert_frame_equal(result, df, check_exact=True, check_freq=False)
+
+    def test_from_config_minio_uses_minio_and_lock(self, tmp_path) -> None:
+        lock_dir = tmp_path / "locks"
+        config = ClientConfig(
+            minio=MinioConfig(
+                endpoint="minio.local:9000",
+                access_key="ak",
+                secret_key="sk",
+                secure=True,
+                bucket="shared-bucket",
+            ),
+            lock=LockConfig(enabled=True, lock_dir=str(lock_dir)),
+        )
+        storage = ArcticStorage.from_config(config)
+        assert storage._scheme == "s3s"
+        assert storage._host == "minio.local"
+        assert storage._port == "9000"
+        assert storage._single_bucket == "shared-bucket"
+        with storage.lock_symbol("test-lib", "AAPL"):
+            pass
+        assert any(lock_dir.glob("*.lock"))
+
+    @pytest.mark.parametrize(
+        ("storage_uri", "match"),
+        [
+            (None, "either 'minio' or 'storage_uri'"),
+            ("lmdb://", "non-empty path"),
+            ("s3://bucket", "Unsupported storage_uri"),
+        ],
+    )
+    def test_from_config_rejects_unvalidated_invalid_configs(
+        self, storage_uri: str | None, match: str
+    ) -> None:
+        bad_config = ClientConfig.model_construct(
+            minio=None,
+            storage_uri=storage_uri,
+            providers={},
+            lock=LockConfig(),
+        )
+        with pytest.raises(ConfigurationError, match=match):
+            ArcticStorage.from_config(bad_config)

@@ -7,6 +7,17 @@ bumps for new features; dates are UTC.
 
 ### Added
 
+- **Zero-infrastructure local storage configuration and explicit constructors**:
+  `ClientConfig` now supports `storage_uri` (`lmdb://<path>` and `mem://`) as
+  an alternative to `minio`, plus explicit `ClientConfig.from_env()`,
+  `ClientConfig.from_lmdb()`, and `ClientConfig.from_memory()` constructors.
+  `ArcticStorage.from_config(config)` dispatches across MinIO/S3, LMDB, and
+  in-memory stores, and `MarketDataFetcher` now accepts an explicit
+  `storage: ArcticStorage | None = None` parameter alongside
+  `ManifestRunner` and `OptionsDataFetcher`.
+- **PEP 561 inline typing support**: added `fin3/py.typed` (included via
+  `[tool.setuptools.package-data]`) so downstream `mypy`/`pyright` consumers
+  receive type information from `fin3`.
 - **Daily bar coverage contract v1 (`feat-025`, ADR 0009)**:
   `fin3.coverage.build_coverage_report(storage, library, window_start,
   window_end, *, lifecycle_source="fin3-metadata")` computes an immutable,
@@ -28,9 +39,28 @@ bumps for new features; dates are UTC.
 
 ### Changed
 
+- **Library-safe logging and opt-in resource monitoring**:
+  `MarketDataFetcher.__init__` no longer calls `configure_logging()` (host
+  applications keep control of global `logging` and `structlog` state; the
+  `fin3` CLI still configures logging automatically, and apps can opt in via
+  `fin3.utils.logging.configure_logging()`). `ResourceTracker` terminal/tmux
+  monitoring in `MarketDataFetcher.get_data()` is now opt-in
+  (`monitor=False` by default; enable via `MarketDataFetcher(..., monitor=True)`
+  or `get_data(..., monitor=True)`).
+- **Package metadata and public onboarding docs**: updated `pyproject.toml`
+  description to be pandas-focused rather than VectorBT Pro-specific; updated
+  `README.md`, `mkdocs/index.md`, and `mkdocs/USAGE.md` for PyPI installation,
+  zero-infrastructure local quickstart, and accurate provider/version status.
 - **Docs layout**: public MkDocs source now lives in `mkdocs/` with
   `mkdocs.yml` configured via `docs_dir: mkdocs`; internal working docs live in
   the gitignored `docs/` directory.
+
+### Fixed
+
+- **Broken `README.md` provider table and quickstart**: replaced a stale
+  `1: @ours` merge artifact in the provider status table with an up-to-date
+  table covering all seven providers, and implemented `ClientConfig.from_env()`
+  to match the documented quickstart.
 
 ## 0.5.0 — 2026-11-23
 

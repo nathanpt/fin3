@@ -1,14 +1,14 @@
 # fin3
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-0.4.0-blue)](https://github.com/nathanpt/fin3)
+[![Version](https://img.shields.io/badge/version-0.5.0-blue)](https://github.com/nathanpt/fin3)
 [![Docs](https://github.com/nathanpt/fin3/actions/workflows/docs.yml/badge.svg)](https://github.com/nathanpt/fin3/actions/workflows/docs.yml)
 
 **Declarative financial time-series data** — fetch, store, validate, and retrieve
 OHLCV bars with production-grade integrity guarantees.
 
-Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
-(S3-compatible storage) with pluggable data providers.
+Built on [ArcticDB](https://arcticdb.io/) with [MinIO](https://min.io/)/S3,
+local LMDB, or in-memory storage and pluggable data providers.
 
 <div class="grid" markdown>
 
@@ -28,9 +28,9 @@ Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
 
     ---
 
-    OHLCV bars in ArcticDB on MinIO with a single canonical schema and
-    UTC-aligned timestamps. One symbol per symbol — no accidental clobbered
-    writes.
+    OHLCV bars in ArcticDB on MinIO/S3, local LMDB (`lmdb://`), or in-memory
+    (`mem://`) with a single canonical schema and UTC-aligned timestamps. One
+    symbol per symbol — no accidental clobbered writes.
 
 - :material-calendar-clock: **Calendar-aligned by design**
 
@@ -64,8 +64,8 @@ Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
 
     ---
 
-    10+ vectorized integrity checks with HTML dashboards, plus live resource
-    monitoring (tmux pane, rich info bar, or CI summary).
+    10+ vectorized integrity checks with HTML dashboards, plus opt-in resource
+    monitoring (`monitor=True` for tmux pane, rich info bar, or CI summary).
 
 - :material-swap-horizontal: **Multi-provider**
 
@@ -73,8 +73,9 @@ Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
 
     Pluggable providers behind one registry: Databento for equities/futures,
     Massive (formerly Polygon.io) for paid US equities, Binance for crypto
-    (free, keyless public klines), and Yahoo Finance for free US equity/ETF
-    data. Same declarative `get_data()` regardless of source.
+    (free, keyless public klines), Yahoo Finance for free US equity/ETF data,
+    Cboe (`VIX`/`VIX3M`) and FRED (`DTB3`/`SOFR`) for keyless daily series, plus
+    EODHD historical EOD option chains via `OptionsDataFetcher`.
 
 </div>
 
@@ -84,13 +85,48 @@ Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
 
     ```bash
     # with pip
-    pip install "fin3[databento]"
+    pip install fin3
 
     # or with uv
-    uv pip install "fin3[databento]"
+    uv add fin3
+
+    # optional provider extras (Databento / Yahoo Finance)
+    pip install "fin3[databento]" "fin3[yfinance]"
     ```
 
-=== "2 · Configure"
+    Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and need no
+    provider-specific extra.
+
+=== "2 · Try locally (zero infra)"
+
+    No MinIO server or API key required — use local LMDB (`ClientConfig.from_lmdb`)
+    or in-memory (`ClientConfig.from_memory`) storage with a keyless provider:
+
+    ```python
+    from datetime import datetime, timezone
+    from fin3 import AssetType, ClientConfig, MarketDataFetcher, Resolution
+    from fin3.config.settings import BinanceConfig
+
+    config = ClientConfig.from_lmdb(
+        "./fin3-data",
+        providers={"binance": BinanceConfig()},
+    )
+    fetcher = MarketDataFetcher(config)
+
+    df = fetcher.get_data(
+        asset_type=AssetType.CRYPTO,
+        provider="binance",
+        resolution=Resolution.ONE_DAY,
+        symbols=["BTC-USD"],
+        start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2024, 1, 31, tzinfo=timezone.utc),
+    )
+    ```
+
+    Pass `monitor=True` to `MarketDataFetcher(...)` or `get_data(...)` to enable
+    live resource monitoring panels.
+
+=== "3 · Production (MinIO + `.env`)"
 
     Create a `.env` (or set environment variables):
 
@@ -102,13 +138,12 @@ Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
     FIN3_PROVIDERS__DATABENTO__API_KEY=db-your-key-here
     ```
 
-    All settings use the `FIN3_` prefix with `__` as the nested delimiter.
-
-=== "3 · Fetch"
+    All settings use the `FIN3_` prefix with `__` as the nested delimiter (or
+    set `FIN3_STORAGE_URI=lmdb://./fin3-data` / `mem://` to skip MinIO).
 
     ```python
     from datetime import datetime, timezone
-    from fin3 import MarketDataFetcher, AssetType, Resolution, ClientConfig
+    from fin3 import AssetType, ClientConfig, MarketDataFetcher, Resolution
 
     fetcher = MarketDataFetcher(ClientConfig.from_env())
 
@@ -119,11 +154,13 @@ Built on [ArcticDB](https://arcticdb.io/) + [MinIO](https://min.io/)
         symbols=["AAPL", "MSFT", "GOOG"],
         start=datetime(2024, 1, 1, tzinfo=timezone.utc),
         end=datetime(2024, 3, 31, tzinfo=timezone.utc),
+        monitor=True,  # opt-in live/summary resource monitoring
     )
     ```
 
     Returns a clean, calendar-aligned `MultiIndex` DataFrame — ready to feed
-    into any backtesting framework.
+    into any backtesting framework. Library usage does not mutate global logging
+    (call `fin3.utils.logging.configure_logging()` explicitly if desired).
 
 !!! tip "What you get back"
     A pandas DataFrame with a UTC `DatetimeIndex` and `MultiIndex` columns of

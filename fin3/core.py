@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import date, datetime, timezone
 
 import pandas as pd
@@ -18,7 +19,6 @@ from fin3.schemas import OHLCV_COLUMNS, AssetType, Resolution, empty_ohlcv, libr
 from fin3.storage.arctic import ArcticStorage
 from fin3.storage.defrag import DefragReport, defragment_library
 from fin3.utils.date_utils import detect_gaps, ensure_utc
-from fin3.utils.logging import configure_logging
 from fin3.monitoring.tracker import ResourceTracker
 from fin3.utils.validation import validate_raw_provider_data, validate_storage_artifact
 
@@ -28,22 +28,41 @@ logger = structlog.get_logger(__name__)
 class MarketDataFetcher:
     """Orchestrates data fetching, storage, validation, and retrieval."""
 
-    def __init__(self, config: ClientConfig) -> None:
+    _monitor: bool = False
+
+    def __init__(
+        self,
+        config: ClientConfig,
+        *,
+        storage: ArcticStorage | None = None,
+        monitor: bool = False,
+    ) -> None:
         """Initialise the fetcher with a client configuration.
 
-        Sets up structured logging, ArcticDB storage with locking, the
-        provider registry, and the metadata store.
+        Sets up ArcticDB storage, the provider registry, and the metadata
+        store. Logging is not configured automatically — host applications
+        own their logging setup (the ``fin3`` CLI calls
+        :func:`fin3.utils.logging.configure_logging` explicitly).
 
         Parameters
         ----------
         config : ClientConfig
-            Top-level configuration including MinIO, providers, lock, and logging settings.
+            Top-level configuration including storage (MinIO or local
+            ``storage_uri``), providers, and lock settings.
+        storage : ArcticStorage or None
+            Optional pre-built storage backend to use instead of constructing
+            one via :meth:`ArcticStorage.from_config`.
+        monitor : bool
+            If True, enable ``ResourceTracker`` terminal/tmux monitoring by
+            default on :meth:`get_data` calls. Defaults to ``False``.
         """
-        configure_logging(level=config.log_level, format_=config.log_format)
         self._config = config
-        self._storage = ArcticStorage(config.minio, lock=config.lock)
+        self._storage = (
+            storage if storage is not None else ArcticStorage.from_config(config)
+        )
         self._providers = ProviderRegistry(config.providers)
         self._metadata = MetadataStore(self._storage)
+        self._monitor = monitor
 
     def get_data(
         self,
@@ -56,6 +75,7 @@ class MarketDataFetcher:
         *,
         max_cost: float | None = None,
         defrag: bool = False,
+        monitor: bool | None = None,
         **kwargs: object,
     ) -> pd.DataFrame:
         """Fetch OHLCV data, filling gaps from the provider as needed.
@@ -76,6 +96,10 @@ class MarketDataFetcher:
         defrag : bool
             If True, defragment all symbols in the library after gap-filling.
             Useful after bulk operations that create many small segments.
+        monitor : bool or None
+            Override whether ``ResourceTracker`` monitoring is active for
+            this call. When ``None`` (default), uses the fetcher's ``monitor``
+            setting (which defaults to ``False``).
         """
         start = _as_utc_datetime(start, "start")
         end = _as_utc_datetime(end, "end")
@@ -100,13 +124,20 @@ class MarketDataFetcher:
             # fetch is required but the provider is not configured.
             prov = self._providers.get(provider)
 
-        with ResourceTracker(
-            self._storage,
-            prov,
-            lib_name,
-            symbols,
-            resolution,
-        ) as tracker:
+        use_monitor = self._monitor if monitor is None else monitor
+        tracker_cm: contextlib.AbstractContextManager[ResourceTracker | None] = (
+            ResourceTracker(
+                self._storage,
+                prov,
+                lib_name,
+                symbols,
+                resolution,
+            )
+            if use_monitor
+            else contextlib.nullcontext()
+        )
+
+        with tracker_cm as tracker:
             if (
                 max_cost is not None
                 and prov is not None
@@ -126,7 +157,8 @@ class MarketDataFetcher:
                 )
 
             for symbol in symbols:
-                tracker.set_phase(f"fetching {symbol}...")
+                if tracker is not None:
+                    tracker.set_phase(f"fetching {symbol}...")
                 if prov is None:
                     # No symbol has candidate gaps: pure storage read.
                     logger.info("core.full_coverage", symbol=symbol)
@@ -144,10 +176,12 @@ class MarketDataFetcher:
                 )
 
             if defrag:
-                tracker.set_phase("defragmenting...")
+                if tracker is not None:
+                    tracker.set_phase("defragmenting...")
                 self.defragment(asset_type, provider, resolution, symbols=symbols)
 
-            tracker.set_phase("reading from storage...")
+            if tracker is not None:
+                tracker.set_phase("reading from storage...")
             per_symbol: dict[str, pd.DataFrame] = {}
             for symbol in symbols:
                 df = self._storage.read(lib_name, symbol, date_range=(start, end))
@@ -157,7 +191,8 @@ class MarketDataFetcher:
                     per_symbol[symbol] = empty_ohlcv()
 
             result = _align_symbols(per_symbol)
-            tracker.set_rows(len(result))
+            if tracker is not None:
+                tracker.set_rows(len(result))
 
         return result
 

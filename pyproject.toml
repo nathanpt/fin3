@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fin3"
 version = "0.5.0"
-description = "Declarative financial time-series data library for VectorBT Pro backtesting"
+description = "Declarative financial time-series data library for fetching, validating, storing, and retrieving OHLCV bars as pandas DataFrames"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -47,6 +47,9 @@ fin3 = "fin3.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["fin3", "fin3.*"]
+
+[tool.setuptools.package-data]
+fin3 = ["py.typed"]
 
 [tool.pytest.ini_options]
 addopts = ["-m", "not integration"]

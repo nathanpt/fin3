@@ -11,8 +11,9 @@ def configure_logging(level: str = "INFO", format_: str = "json") -> None:
     """Configure structlog for the fin3 library.
 
     Sets up structured logging with JSON or console output, timestamps,
-    and context injection. Called automatically by ``MarketDataFetcher``
-    on initialisation.
+    and context injection. Called by the ``fin3`` CLI and available for
+    host applications that opt in explicitly; ``MarketDataFetcher`` does
+    not configure logging automatically.
 
     Parameters
     ----------

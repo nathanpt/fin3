@@ -2,8 +2,9 @@
 
 Financial time-series data tooling for downloading, normalizing, validating,
 storing, and retrieving OHLCV bars as pandas DataFrames. Built on
-[ArcticDB](https://arcticdb.io/) and [MinIO](https://min.io/), with Databento,
-Binance, Yahoo Finance, and Massive (formerly Polygon.io) provider implementations.
+[ArcticDB](https://arcticdb.io/) (local LMDB, in-memory, or [MinIO](https://min.io/)/S3
+storage), with Databento, Binance, Yahoo Finance, Massive (formerly Polygon.io),
+Cboe, FRED, and EODHD options provider implementations.
 
 Maintained by [Nathan Peet](https://github.com/nathanpt). Nathan uses fin3 to
 download, normalize, and prepare market data for analysis in his automated
@@ -30,37 +31,93 @@ remain subject to each source.
 
 ### Provider status
 
-All four providers are registered in the public implementation. Live-verification
-notes below refer to historical public PR evidence, not a fresh live-API test of
-every provider on each checkout.
+All seven providers below are registered in the public implementation.
+Live-verification notes refer to historical public PR evidence, not a fresh
+live-API test of every provider on each checkout.
 
 | Provider key | Implemented scope | Verification and limitations |
 |---|---|---|
-1: @ours
+| `databento` | Historical OHLCV via the Databento SDK; dataset selection, normalization, retry/backoff, and cost estimates | Requires the `databento` extra, an API key, and applicable data entitlements. Historical documentation audits did not run a paid download. |
+| `binance` | Public spot klines, pagination, retry/backoff, listing-bound probe; `BTC-USD` maps to `BTCUSDT` | [PR #1](https://github.com/nathanpt/fin3/pull/1) records live daily/hourly/minute downloads, including pagination. Some regions block the default host; `BinanceConfig.base_url` is configurable. USDT quotes are not USD quotes. |
+| `yahoo` | Yahoo Finance OHLCV through optional `yfinance`; raw prices by default, retry/backoff, lifecycle probe | [PR #3](https://github.com/nathanpt/fin3/pull/3) records live equity and crypto downloads. Unofficial, rate-limited research source with restricted intraday history; not a sole production data source. `4h` uses hourly data and core aggregation, not native Yahoo 4h bars. |
+| `massive` | Massive/Polygon REST aggregates; US-equity-focused configuration, native 4h bars, cursor pagination, raw prices by default | [PR #4](https://github.com/nathanpt/fin3/pull/4) added the implementation; [PR #5](https://github.com/nathanpt/fin3/pull/5) records live daily/minute data, pagination, and rate-limit handling. Requires an API key; history and access depend on plan. Lifecycle bounds can reflect the plan's history boundary rather than the true listing date. |
+| `cboe` | Daily close levels (`AssetType.INDEX_US`, `Resolution.ONE_DAY`) for `VIX` and `VIX3M` from Cboe full-history CSVs, aligned to the NYSE (`XNYS`) calendar | Free, keyless stdlib HTTP source; observed closes fill all four OHLC fields with `volume=0.0`. Personal, non-commercial research use under Cboe website terms; do not redistribute. |
+| `fred` | Daily annualized percent rates (`AssetType.INDEX_US`, `Resolution.ONE_DAY`) for `DTB3` and `SOFR` from FRED `fredgraph.csv`, aligned to `XNYS` | Free, keyless stdlib HTTP source; observed rates fill all four OHLC fields with `volume=0.0`, preserving negative rates and omitting `.` missing markers. |
+| `eodhd_options` | Historical US equity/ETF EOD option chains via `OptionsDataFetcher` (`options-eod-eodhd`, separate from OHLCV `MarketDataFetcher`) | Requires an EODHD API key for `backfill()` (reads are keyless); enforces `per_run_max_requests`. See [options-eodhd.md](mkdocs/options-eodhd.md) for schema and caveats (e.g. `multiplier` is always NaN). |
 
 `max_cost` checks provider-reported estimates before fetching. Databento queries
-its cost API; Binance and Yahoo report zero, while subscription-based Massive also
-reports zero. **A zero estimate does not make subscriptions or entitlements free,
-and `max_cost` does not cap Massive subscription charges.**
+its cost API; keyless providers (`binance`, `yahoo`, `cboe`, `fred`) and
+subscription-based `massive` report zero, while `eodhd_options` uses a per-run
+request cap (`per_run_max_requests`) via `OptionsDataFetcher`. **A zero estimate
+does not make subscriptions or entitlements free, and `max_cost` does not cap
+Massive subscription charges.**
 
-## Quick start (from source)
+## Quick start
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). Use this repository
-checkout; these instructions do not assume that a published PyPI package is available.
+Requires Python 3.11+. Install from PyPI:
+
+```bash
+pip install fin3
+# or with uv:
+uv add fin3
+```
+
+Add optional provider extras as needed:
+
+```bash
+pip install "fin3[databento]"   # Databento SDK
+pip install "fin3[yfinance]"    # Yahoo Finance via yfinance
+```
+
+Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and need no
+provider-specific extra.
+
+**From source (contributors):**
 
 ```bash
 git clone https://github.com/nathanpt/fin3.git
 cd fin3
-uv sync --extra databento
+uv sync --all-extras
 ```
 
-For Yahoo support, add `--extra yfinance`. Binance and Massive use stdlib HTTP and
-need no provider-specific extra. ArcticDB storage still requires its core dependencies.
+### Local quick start (no MinIO or API key required)
 
-### Configure
+Start with local LMDB storage (`ClientConfig.from_lmdb`) or ephemeral in-memory
+storage (`ClientConfig.from_memory`) and a keyless provider such as `binance`,
+`cboe`, or `fred`:
 
-Start a local MinIO instance and supply its credentials plus your Databento key in
-an uncommitted `.env` file (the credentials below are development placeholders):
+```python
+from datetime import datetime, timezone
+
+from fin3 import AssetType, ClientConfig, MarketDataFetcher, Resolution
+from fin3.config.settings import BinanceConfig
+
+config = ClientConfig.from_lmdb(
+    "./fin3-data",
+    providers={"binance": BinanceConfig()},
+)
+fetcher = MarketDataFetcher(config)
+
+df = fetcher.get_data(
+    asset_type=AssetType.CRYPTO,
+    provider="binance",
+    resolution=Resolution.ONE_DAY,
+    symbols=["BTC-USD"],
+    start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    end=datetime(2024, 1, 31, tzinfo=timezone.utc),
+)
+btc = df["BTC-USD"]
+closes = df[("BTC-USD", "close")]
+```
+
+Local storage can also be configured through `FIN3_STORAGE_URI=lmdb://./fin3-data`
+or `FIN3_STORAGE_URI=mem://` without running MinIO.
+
+### Production setup (MinIO + `.env`)
+
+For shared S3-compatible storage, point an uncommitted `.env` file at your MinIO
+instance and supply provider credentials (the storage credentials below are
+development placeholders — do not use placeholders in production):
 
 ```dotenv
 FIN3_MINIO__ENDPOINT=localhost:9000
@@ -70,13 +127,9 @@ FIN3_PROVIDERS__DATABENTO__PROVIDER_TYPE=databento
 FIN3_PROVIDERS__DATABENTO__API_KEY=db-your-key-here
 ```
 
-Do not use placeholder storage credentials in production. See the
-[usage guide](mkdocs/USAGE.md) for storage configuration and other providers.
-
-### Fetch and analyze
-
-The following performs network requests and may incur Databento charges. Choose
-symbols, dates, dataset, and entitlements appropriate to your account before running.
+Then load settings with `ClientConfig.from_env()` (the call below performs
+network requests and may incur Databento charges — verify symbols, dates,
+dataset, and entitlements for your account first):
 
 ```python
 from datetime import datetime, timezone
@@ -95,6 +148,16 @@ df = fetcher.get_data(
 aapl = df["AAPL"]
 closes = df[("AAPL", "close")]
 ```
+
+Library usage (`MarketDataFetcher(...)`) does **not** mutate global logging;
+call `fin3.utils.logging.configure_logging()` explicitly if you want fin3's
+structlog setup (the `fin3` CLI still configures logging automatically).
+`ResourceTracker` terminal/tmux monitoring is **opt-in** (`monitor=False` by
+default); pass `monitor=True` to `MarketDataFetcher(..., monitor=True)` or
+`get_data(..., monitor=True)` to enable live panels and summary output.
+
+See the [usage guide](mkdocs/USAGE.md) for storage configuration, logging,
+monitoring, and all supported providers.
 
 `get_data()` checks existing coverage, fetches missing ranges, validates raw data,
 aligns bars to a calendar, validates again, and writes to ArcticDB before returning
@@ -140,8 +203,10 @@ in the public checkout; this README summarizes public implemented/planned status
 
 ## Documentation and development
 
-- [Usage guide](mkdocs/USAGE.md): configuration, fetching, concurrency, monitoring,
-  exceptions, and adding providers. For installation, use the source instructions above.
+- [Usage guide](mkdocs/USAGE.md): installation, configuration, fetching,
+  concurrency, logging, monitoring, exceptions, and adding providers.
+- [Options EOD chains](mkdocs/options-eodhd.md): EODHD historical option chains
+  via `OptionsDataFetcher`.
 - [Provider comparison](mkdocs/dataset-comparison.md).
 - [API reference source](mkdocs/api/index.md).
 - [Resource monitoring notes](mkdocs/resource-monitoring-notes.md).

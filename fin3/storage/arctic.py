@@ -17,8 +17,8 @@ import pandas as pd
 import structlog
 from arcticdb.version_store.admin_tools import sum_sizes
 
-from fin3.config.settings import LockConfig, MinioConfig
-from fin3.exceptions import StorageError
+from fin3.config.settings import ClientConfig, LockConfig, MinioConfig
+from fin3.exceptions import ConfigurationError, StorageError
 from fin3.storage.locking import SymbolLock
 
 logger = structlog.get_logger(__name__)
@@ -171,6 +171,33 @@ class ArcticStorage:
         initialization failures propagate as they do for ``from_lmdb()``.
         """
         return cls._from_local_uri("mem://", lock)
+
+    @classmethod
+    def from_config(cls, config: ClientConfig) -> ArcticStorage:
+        """Create an ArcticStorage backend from a :class:`ClientConfig`.
+
+        Uses ``config.storage_uri`` (``"mem://"`` or ``"lmdb://<path>"``) when
+        set, otherwise connects to ``config.minio`` with ``config.lock``.
+        """
+        if config.storage_uri is not None:
+            if config.storage_uri == "mem://":
+                return cls.from_memory(lock=None)
+            if config.storage_uri.startswith("lmdb://"):
+                path = config.storage_uri[len("lmdb://") :]
+                if not path.strip():
+                    raise ConfigurationError(
+                        "Invalid storage_uri: 'lmdb://' requires a non-empty path."
+                    )
+                return cls.from_lmdb(path, lock=None)
+            raise ConfigurationError(
+                f"Unsupported storage_uri {config.storage_uri!r}: "
+                "expected 'lmdb://<path>' or 'mem://'."
+            )
+        if config.minio is not None:
+            return cls(config.minio, lock=config.lock)
+        raise ConfigurationError(
+            "ClientConfig must specify either 'minio' or 'storage_uri'."
+        )
 
     def lock_symbol(self, library: str, symbol: str) -> ContextManager[None]:
         """Return a context manager that acquires a per-(library, symbol) advisory lock.

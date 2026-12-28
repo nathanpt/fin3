@@ -172,15 +172,15 @@ class OptionsDataFetcher:
         Parameters
         ----------
         config : ClientConfig
-            Top-level client configuration (MinIO/lock plus optional raw
+            Top-level client configuration (storage/lock plus optional raw
             ``EODHD_API_KEY`` and options provider config).
         storage : ArcticStorage or None
             Storage override (tests inject LMDB); default builds
-            ``ArcticStorage(config.minio, lock=config.lock)``.
+            ``ArcticStorage.from_config(config)``.
         """
         self._config = config
         self._storage = (
-            storage if storage is not None else ArcticStorage(config.minio, lock=config.lock)
+            storage if storage is not None else ArcticStorage.from_config(config)
         )
         self._provider: ChainProvider | None = None
 

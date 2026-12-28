@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -286,11 +295,17 @@ class ClientConfig(BaseSettings):
 
     Loaded from ``.env`` or environment variables with ``FIN3_`` prefix.
     Nested fields use ``__`` delimiter (e.g. ``FIN3_MINIO__ENDPOINT``).
+    Configure either ``minio`` (S3/MinIO) or ``storage_uri``
+    (``"lmdb://<path>"`` or ``"mem://"``), or construct directly via
+    :meth:`from_lmdb`, :meth:`from_memory`, or :meth:`from_env`.
 
     Parameters
     ----------
-    minio : MinioConfig
-        MinIO / S3 connection settings.
+    minio : MinioConfig or None
+        MinIO / S3 connection settings. Mutually exclusive with ``storage_uri``.
+    storage_uri : str or None
+        Local storage URI (``"lmdb://<path>"`` or ``"mem://"``). Mutually
+        exclusive with ``minio``.
     providers : dict[str, ProviderConfig]
         Mapping of provider name to its config model.
     log_level : str
@@ -301,7 +316,8 @@ class ClientConfig(BaseSettings):
         Cross-process locking configuration.
     """
 
-    minio: MinioConfig
+    minio: MinioConfig | None = None
+    storage_uri: str | None = None
     providers: dict[str, ProviderConfig] = {}
     log_level: str = "INFO"
     log_format: str = "json"
@@ -325,3 +341,110 @@ class ClientConfig(BaseSettings):
         populate_by_name=True,
         hide_input_in_errors=True,
     )
+
+    @field_validator("storage_uri")
+    @classmethod
+    def _validate_storage_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if stripped == "mem://":
+            return "mem://"
+        if stripped.startswith("lmdb://"):
+            path = stripped[len("lmdb://") :]
+            if not path.strip():
+                raise ValueError(
+                    "Invalid storage_uri: supported schemes are "
+                    "'lmdb://<path>' (with a non-empty path) and 'mem://'."
+                )
+            return stripped
+        raise ValueError(
+            "Invalid storage_uri: supported schemes are "
+            "'lmdb://<path>' and 'mem://'."
+        )
+
+    @model_validator(mode="after")
+    def _validate_storage_backend(self) -> ClientConfig:
+        if self.minio is None and self.storage_uri is None:
+            raise ValueError(
+                "Configure either 'minio' or 'storage_uri' "
+                "(e.g. 'lmdb://./fin3-data' or 'mem://')."
+            )
+        if self.minio is not None and self.storage_uri is not None:
+            raise ValueError(
+                "Specify either 'minio' or 'storage_uri', not both."
+            )
+        return self
+
+    @classmethod
+    def from_env(cls, env_file: str | Path | None = ".env") -> ClientConfig:
+        """Load configuration from environment variables and an optional ``.env`` file."""
+        return cls(_env_file=env_file)  # type: ignore[call-arg]  # BaseSettings kwarg
+
+    @classmethod
+    def _from_local(
+        cls,
+        *,
+        storage_uri: str,
+        providers: dict[str, ProviderConfig] | None,
+        lock: LockConfig | None,
+        log_level: str,
+        log_format: str,
+    ) -> ClientConfig:
+        """Construct a validated local-storage config without reading env or ``.env``.
+
+        Calling ``BaseModel.__init__`` directly bypasses ``BaseSettings`` source
+        loading (which would otherwise deep-merge ``FIN3_PROVIDERS__*`` or load
+        ``.env``) while still running every Pydantic field and model validator.
+        """
+        config = cls.__new__(cls)
+        BaseModel.__init__(
+            config,
+            minio=None,
+            storage_uri=storage_uri,
+            providers=dict(providers) if providers is not None else {},
+            lock=lock if lock is not None else LockConfig(),
+            log_level=log_level,
+            log_format=log_format,
+        )
+        return config
+
+    @classmethod
+    def from_lmdb(
+        cls,
+        path: str | Path,
+        *,
+        providers: dict[str, ProviderConfig] | None = None,
+        lock: LockConfig | None = None,
+        log_level: str = "INFO",
+        log_format: str = "json",
+    ) -> ClientConfig:
+        """Construct an LMDB-backed configuration without reading ``.env`` or env vars."""
+        path_str = str(path).strip()
+        if not path_str:
+            raise ValueError("LMDB storage path must not be empty.")
+        return cls._from_local(
+            storage_uri=f"lmdb://{path_str}",
+            providers=providers,
+            lock=lock,
+            log_level=log_level,
+            log_format=log_format,
+        )
+
+    @classmethod
+    def from_memory(
+        cls,
+        *,
+        providers: dict[str, ProviderConfig] | None = None,
+        lock: LockConfig | None = None,
+        log_level: str = "INFO",
+        log_format: str = "json",
+    ) -> ClientConfig:
+        """Construct an in-memory configuration without reading ``.env`` or env vars."""
+        return cls._from_local(
+            storage_uri="mem://",
+            providers=providers,
+            lock=lock,
+            log_level=log_level,
+            log_format=log_format,
+        )

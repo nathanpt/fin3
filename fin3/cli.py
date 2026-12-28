@@ -31,11 +31,11 @@ def _load_config() -> ClientConfig:
     """Production configuration seam (tests monkeypatch this).
 
     ``ClientConfig`` validates ``FIN3_*`` environment variables at
-    construction; a missing ``FIN3_MINIO__*`` set raises
-    ``pydantic.ValidationError``, which ``main`` renders as a
+    construction; missing both ``FIN3_MINIO__*`` and ``FIN3_STORAGE_URI``
+    raises ``pydantic.ValidationError``, which ``main`` renders as a
     configuration error.
     """
-    return ClientConfig()  # type: ignore[call-arg]  # required fields come from env
+    return ClientConfig()
 
 
 def _build_runner(config: ClientConfig) -> ManifestRunner:
@@ -59,7 +59,9 @@ def _collect_secrets(config: ClientConfig | None) -> list[str]:
     if config is None:
         return []
     secrets: list[str] = []
-    models: list[object] = [config.minio, *config.providers.values()]
+    models: list[object] = list(config.providers.values())
+    if config.minio is not None:
+        models.insert(0, config.minio)
     for model in models:
         for name in getattr(type(model), "model_fields", {}):
             if "key" not in name and "secret" not in name:

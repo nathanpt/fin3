@@ -464,16 +464,16 @@ class ManifestRunner:
         Parameters
         ----------
         config : ClientConfig
-            Top-level configuration (MinIO, providers, lock settings).
+            Top-level configuration (storage, providers, lock settings).
         storage : ArcticStorage or None
             Storage backend override (e.g. an LMDB-backed instance in
-            tests). Defaults to ``ArcticStorage(config.minio, lock=config.lock)``.
+            tests). Defaults to ``ArcticStorage.from_config(config)``.
         """
         self._config = config
         self._storage = (
             storage
             if storage is not None
-            else ArcticStorage(config.minio, lock=config.lock)
+            else ArcticStorage.from_config(config)
         )
         self._provider_cache: dict[str, DataProvider] = {}
 

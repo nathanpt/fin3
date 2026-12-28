@@ -470,9 +470,7 @@ def _check_idempotent(tmp: Path) -> CheckResult:
 
     res = CheckResult("idempotent")
     storage, config = _lmdb_setup(tmp)
-    fetcher = MarketDataFetcher(config)
-    fetcher._storage = storage  # documented test seam: swap MinIO backend for LMDB
-    fetcher._metadata._storage = storage
+    fetcher = MarketDataFetcher(config, storage=storage)
 
     lib = "equities-1d-databento"
     args = (AssetType.EQUITY_US, "databento", Resolution.ONE_DAY, [VERIFY_SYMBOL])
