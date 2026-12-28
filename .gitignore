@@ -19,14 +19,11 @@ site/
 # Environment variables
 .env
 
-# Scraped docs
-docs/arcticdb_docs/
-
-# Local / internal tooling & process artifacts
+# Local / internal docs and process artifacts
+docs/
 AGENTS.md
 .factory/
 .hermes/
-.docs/
 qa-results/
 package-lock.json
 scripts/.bulk_download.log

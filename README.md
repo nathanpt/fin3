@@ -71,7 +71,7 @@ FIN3_PROVIDERS__DATABENTO__API_KEY=db-your-key-here
 ```
 
 Do not use placeholder storage credentials in production. See the
-[usage guide](docs/USAGE.md) for storage configuration and other providers.
+[usage guide](mkdocs/USAGE.md) for storage configuration and other providers.
 
 ### Fetch and analyze
 
@@ -114,7 +114,7 @@ installed does not break construction; it fails only if a fetch needs it.
 ## Standalone tools
 
 The installed `fin3` command drives the declarative manifest workflow
-(`fin3 ensure`, `fin3 sync`, and read-only `fin3 status`; see docs/USAGE.md).
+(`fin3 ensure`, `fin3 sync`, and read-only `fin3 status`; see `mkdocs/USAGE.md`).
 The scripts below remain standalone: run them from the checkout with
 `uv run python scripts/<name>.py --help` before using them.
 Some commands download paid data or modify storage; review their options first.
@@ -135,16 +135,16 @@ Some commands download paid data or modify storage; review their options first.
 
 Binance, Yahoo, and Massive are implemented, not future provider stubs. The older
 [Massive implementation plan](PLAN.md) is historical context, not current status.
-The internal `.docs/ROADMAP.md` referenced in repository conventions is not included
+The internal `docs/ROADMAP.md` referenced in repository conventions is not included
 in the public checkout; this README summarizes public implemented/planned status.
 
 ## Documentation and development
 
-- [Usage guide](docs/USAGE.md): configuration, fetching, concurrency, monitoring,
+- [Usage guide](mkdocs/USAGE.md): configuration, fetching, concurrency, monitoring,
   exceptions, and adding providers. For installation, use the source instructions above.
-- [Provider comparison](docs/dataset-comparison.md).
-- [API reference source](docs/api/index.md).
-- [Resource monitoring notes](docs/resource-monitoring-notes.md).
+- [Provider comparison](mkdocs/dataset-comparison.md).
+- [API reference source](mkdocs/api/index.md).
+- [Resource monitoring notes](mkdocs/resource-monitoring-notes.md).
 - [Repository guidelines](AGENTS.md).
 - End-to-end verification: before claiming CLI, planner, or retrieval changes are
   done, run `uv run python scripts/verify.py all`. Per-feature commands and known

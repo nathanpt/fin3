@@ -34,7 +34,7 @@ flags needed. Display is environment-aware:
 - `tmux.py` uses `sys.executable` so the pane runs under the same venv as
   the parent (critical when fin3 lives in a project venv, not system-wide)
 
-See `docs/USAGE.md` → "Resource Monitoring" for usage and example output.
+See `mkdocs/USAGE.md` → "Resource Monitoring" for usage and example output.
 
 ---
 

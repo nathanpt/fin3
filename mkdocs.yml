@@ -2,9 +2,10 @@
 
 site_name: fin3
 site_description: Declarative financial time-series data fetching, storage, and retrieval
+docs_dir: mkdocs
 repo_url: https://github.com/nathanpt/fin3
 repo_name: nathanpt/fin3
-edit_uri: edit/main/docs/
+edit_uri: edit/main/mkdocs/
 
 theme:
   name: material
@@ -29,11 +30,6 @@ theme:
     - navigation.top
     - search.suggest
     - content.code.copy
-
-# Exclude scraped external reference docs from the site build
-exclude_docs: |
-  /arcticdb_docs/
-  /databento/
 
 plugins:
   - search

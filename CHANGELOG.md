@@ -26,6 +26,12 @@ bumps for new features; dates are UTC.
 - **`CoverageError`** in `fin3.exceptions` (subclass of `Fin3Error`) for
   unsupported coverage inputs and failed daily coverage contract checks.
 
+### Changed
+
+- **Docs layout**: public MkDocs source now lives in `mkdocs/` with
+  `mkdocs.yml` configured via `docs_dir: mkdocs`; internal working docs live in
+  the gitignored `docs/` directory.
+
 ## 0.5.0 — 2026-11-23
 
 ### Added

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - docs/**
+      - mkdocs/**
       - fin3/**/*.py
       - mkdocs.yml
       - pyproject.toml

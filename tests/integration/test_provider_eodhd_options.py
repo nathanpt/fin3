@@ -43,7 +43,7 @@ from fin3.storage.arctic import ArcticStorage
 
 pytestmark = pytest.mark.integration
 
-FIXTURE_DIR = Path(__file__).resolve().parent.parent.parent / ".docs" / "fixtures" / "eodhd"
+FIXTURE_DIR = Path(__file__).resolve().parent.parent.parent / "docs" / "fixtures" / "eodhd"
 SHY_START = date(2023, 12, 29)
 SHY_DAY = date(2026, 11, 6)
 
