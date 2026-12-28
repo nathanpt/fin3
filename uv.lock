@@ -652,7 +652,7 @@ wheels = [
 
 [[package]]
 name = "fin3"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "arcticdb" },
@@ -668,6 +668,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+all = [
+    { name = "databento" },
+    { name = "yfinance" },
+]
 databento = [
     { name = "databento" },
 ]
@@ -695,6 +699,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "arcticdb", specifier = ">=5.0" },
+    { name = "databento", marker = "extra == 'all'" },
     { name = "databento", marker = "extra == 'databento'" },
     { name = "exchange-calendars", specifier = ">=4.13.2" },
     { name = "mypy", marker = "extra == 'dev'" },
@@ -709,9 +714,10 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "structlog", specifier = ">=24.0" },
+    { name = "yfinance", marker = "extra == 'all'" },
     { name = "yfinance", marker = "extra == 'yfinance'" },
 ]
-provides-extras = ["databento", "yfinance", "dev"]
+provides-extras = ["databento", "yfinance", "all", "dev"]
 
 [package.metadata.requires-dev]
 dev = [

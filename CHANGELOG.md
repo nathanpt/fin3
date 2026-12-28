@@ -3,7 +3,7 @@
 All notable changes to fin3 are documented here. Versions follow 0.x minor
 bumps for new features; dates are UTC.
 
-## Unreleased
+## 0.6.0 — 2026-12-28
 
 ### Added
 
@@ -47,6 +47,10 @@ bumps for new features; dates are UTC.
   import from `fin3.coverage` / `fin3.coverage_schemas`.
 - **`CoverageError`** in `fin3.exceptions` (subclass of `Fin3Error`) for
   unsupported coverage inputs and failed daily coverage contract checks.
+- **Keyless FRED risk-free rate provider (`AssetType.RATES_US`)**: added
+  `FredConfig` and `fin3/providers/fred.py` serving daily rate levels in
+  percent per annum (`DTB3`, `SOFR`) from FRED's public `fredgraph.csv`
+  endpoint into `rates-1d-fred`.
 
 ### Changed
 
