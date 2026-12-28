@@ -170,15 +170,24 @@ def _manifest_yaml(
 
 
 def _run_fin3(
-    args: list[str], env_overrides: dict[str, str] | None = None
+    args: list[str],
+    env_overrides: dict[str, str] | None = None,
+    *,
+    cwd: Path | None = None,
+    isolate_fin3_env: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the real installed fin3 CLI process from the repo root."""
+    """Run the real installed fin3 CLI process."""
     env = dict(os.environ)
+    if isolate_fin3_env:
+        for key in list(env):
+            if key.startswith("FIN3_") or key == "EODHD_API_KEY":
+                env.pop(key, None)
     if env_overrides:
         env.update(env_overrides)
+    cmd = ["uv", "run", "--project", str(REPO_ROOT), "fin3", *args]
     return subprocess.run(
-        ["uv", "run", "fin3", *args],
-        cwd=str(REPO_ROOT),
+        cmd,
+        cwd=str(cwd if cwd is not None else REPO_ROOT),
         env=env,
         capture_output=True,
         text=True,
@@ -288,26 +297,29 @@ def _check_cli(tmp: Path) -> CheckResult:
         fix="argparse must reject unknown subcommands with exit 2",
     )
 
-    # Valid manifest, storage unreachable: operational failure -> exit 1 envelope.
+    # Valid manifest, corrupt/unreadable storage: operational failure -> exit 1 envelope.
+    # Uses local ParquetStorage so this check works identically with or without
+    # the optional fin3[arcticdb] extra and without touching any network port.
     good = _write_yaml(
         tmp / "good_manifest.yaml",
         _manifest_yaml("verify-cli-op", "2026-01-01", "2026-01-10"),
     )
+    corrupt_root = tmp / "corrupt-parquet"
+    corrupt_lib = corrupt_root / "crypto-1d-binance"
+    corrupt_lib.mkdir(parents=True, exist_ok=True)
+    (corrupt_lib / "VERIFYUSDT.parquet").write_bytes(b"not-a-valid-parquet-file")
     proc = _run_fin3(
         ["status", good, "--json"],
         env_overrides={
-            "FIN3_MINIO__ENDPOINT": "127.0.0.1:1",
-            # Dummy credentials so a fresh clone without .env still reaches
-            # the operational envelope: without them MinioConfig fails
-            # validation and the scenario becomes a configuration exit 2.
-            "FIN3_MINIO__ACCESS_KEY": "verify-dummy",
-            "FIN3_MINIO__SECRET_KEY": "verify-dummy",
+            "FIN3_STORAGE_URI": f"parquet://{corrupt_root}",
             "FIN3_PROVIDERS__BINANCE__PROVIDER_TYPE": "binance",
             "FIN3_LOCK__LOCK_DIR": str(tmp / "locks"),
         },
+        cwd=tmp,
+        isolate_fin3_env=True,
     )
     res.expect(
-        "unreachable storage exits 1",
+        "unreadable storage exits 1",
         proc.returncode,
         ok=proc.returncode == 1,
         fix="cli.main must return 1 for operational (Fin3Error) failures",
@@ -318,7 +330,7 @@ def _check_cli(tmp: Path) -> CheckResult:
     except (json.JSONDecodeError, AttributeError):
         kind = f"<unparseable stdout: {proc.stdout[:120]!r}>"
     res.expect(
-        "unreachable storage emits operational envelope",
+        "unreadable storage emits operational envelope",
         kind,
         ok=kind == "operational",
         expected="operational",
