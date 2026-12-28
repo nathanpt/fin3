@@ -288,6 +288,14 @@ class TestLocalStorageConfig:
         with pytest.raises(ValidationError, match="Configure either 'minio' or 'storage_uri'"):
             ClientConfig()
 
+    def test_storage_uri_parquet_from_env_without_minio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FIN3_STORAGE_URI", "parquet:///tmp/fin3-parquet")
+        config = ClientConfig()
+        assert config.minio is None
+        assert config.storage_uri == "parquet:///tmp/fin3-parquet"
+
     def test_storage_uri_lmdb_from_env_without_minio(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -349,6 +357,8 @@ class TestLocalStorageConfig:
         [
             "",
             "   ",
+            "parquet://",
+            "parquet://   ",
             "lmdb://",
             "lmdb://   ",
             "s3://bucket",
@@ -357,8 +367,38 @@ class TestLocalStorageConfig:
         ],
     )
     def test_invalid_storage_uri_rejected(self, bad_uri: str) -> None:
-        with pytest.raises(ValidationError, match="lmdb://<path>.*mem://"):
+        with pytest.raises(ValidationError, match="parquet://<path>.*lmdb://<path>.*mem://"):
             ClientConfig(storage_uri=bad_uri)
+
+    def test_from_parquet_ignores_minio_and_provider_env_vars(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".env").write_text(
+            "FIN3_MINIO__ENDPOINT=dotenv:9000\n"
+            "FIN3_MINIO__ACCESS_KEY=ak\n"
+            "FIN3_MINIO__SECRET_KEY=sk\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("FIN3_MINIO__ENDPOINT", "localhost:9000")
+        monkeypatch.setenv("FIN3_MINIO__ACCESS_KEY", "minioadmin")
+        monkeypatch.setenv("FIN3_MINIO__SECRET_KEY", "minioadmin")
+        monkeypatch.setenv("FIN3_PROVIDERS__DATABENTO__PROVIDER_TYPE", "databento")
+        monkeypatch.setenv("FIN3_PROVIDERS__DATABENTO__API_KEY", "env-secret")
+        monkeypatch.setenv("FIN3_STORAGE_URI", "mem://")
+
+        parquet_dir = tmp_path / "fin3-parquet"
+        config = ClientConfig.from_parquet(parquet_dir)
+        assert config.minio is None
+        assert config.storage_uri == f"parquet://{parquet_dir}"
+        assert config.providers == {}
+        assert config.log_level == "INFO"
+        assert config.log_format == "json"
+
+    @pytest.mark.parametrize("bad_path", ["", "   "])
+    def test_from_parquet_rejects_empty_path(self, bad_path: str) -> None:
+        with pytest.raises(ValueError, match="must not be empty"):
+            ClientConfig.from_parquet(bad_path)
 
     def test_from_lmdb_ignores_minio_and_provider_env_vars(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

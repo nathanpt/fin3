@@ -190,14 +190,25 @@ def _parse_json_envelope(proc: subprocess.CompletedProcess[str]) -> Any:
     return json.loads(proc.stdout)
 
 
-def _version_count(storage: Any, library: str, symbol: str) -> int:
-    """Number of stored versions for a symbol (proves writes did/didn't happen)."""
+def _version_count(storage: Any, library: str, symbol: str) -> Any:
+    """Write-detection token for a symbol (proves writes did/didn't happen).
+
+    On ParquetStorage every atomic commit replaces the file with a new inode
+    (via ``os.replace``), so ``(st_ino, st_mtime_ns, st_size)`` changes on any
+    write. On ArcticStorage this returns the ArcticDB version count.
+    """
+    from fin3.storage.parquet import ParquetStorage
+
+    if isinstance(storage, ParquetStorage):
+        path = storage._symbol_path(library, symbol)
+        st = path.stat()
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
     lib = storage.arctic_for(library).get_library(library)
     return len(lib.list_versions(symbol))
 
 
-def _lmdb_setup(tmp: Path) -> tuple[Any, Any]:
-    """Ephemeral LMDB store seeded with VERIFY equity bars + metadata cache entry.
+def _local_setup(tmp: Path) -> tuple[Any, Any]:
+    """Ephemeral Parquet store seeded with VERIFY equity bars + metadata cache entry.
 
     equity_us/1d: gap detection chunks per XNYS session, so a bar per session
     is a genuinely covered range. The metadata cache is pre-seeded so
@@ -209,20 +220,20 @@ def _lmdb_setup(tmp: Path) -> tuple[Any, Any]:
         ClientConfig,
         DatabentoConfig,
         LockConfig,
-        MinioConfig,
     )
     from fin3.metadata.asset_profile import MetadataStore
-    from fin3.storage.arctic import ArcticStorage
+    from fin3.storage.parquet import ParquetStorage
 
-    storage = ArcticStorage.from_lmdb(str(tmp / "lmdb"))
+    parquet_dir = tmp / "parquet"
+    storage = ParquetStorage(parquet_dir)
     # Daily bars for the manifest planner (crypto plans per UTC day); session
     # bars for get_data (exchange gap detection chunks per session).
     storage.write("crypto-1d-binance", "VERIFYUSDT", _seed_ohlcv())
     sessions = _seed_sessions()
     storage.write("equities-1d-databento", VERIFY_SYMBOL, _seed_ohlcv(sessions))
     MetadataStore(storage).set_lifecycle_bounds(VERIFY_SYMBOL, None, None)
-    config = ClientConfig(
-        minio=MinioConfig(endpoint="lmdb.invalid:0", access_key="x", secret_key="y"),
+    config = ClientConfig.from_parquet(
+        parquet_dir,
         providers={
             "databento": DatabentoConfig(api_key="verify-not-a-real-key"),
             "binance": BinanceConfig(provider_type="binance"),
@@ -333,12 +344,12 @@ def _drive_cli(args: list[str], config: Any, storage: Any) -> tuple[int, str]:
 
 
 def _check_plan(tmp: Path) -> CheckResult:
-    """Manifest planning over LMDB: coverage -> skip, gap -> update, dry-run writes nothing."""
+    """Manifest planning over local Parquet: coverage -> skip, gap -> update, dry-run writes nothing."""
     from fin3.schemas import library_name
     from fin3.schemas import AssetType, Resolution
 
     res = CheckResult("plan")
-    storage, config = _lmdb_setup(tmp)
+    storage, config = _local_setup(tmp)
     lib = library_name(AssetType.CRYPTO, Resolution.ONE_DAY, "binance")
     plan_symbol = "VERIFYUSDT"
     seeded = storage.read(lib, plan_symbol)
@@ -469,7 +480,7 @@ def _check_idempotent(tmp: Path) -> CheckResult:
     from fin3.schemas import OHLCV_COLUMNS, AssetType, Resolution
 
     res = CheckResult("idempotent")
-    storage, config = _lmdb_setup(tmp)
+    storage, config = _local_setup(tmp)
     fetcher = MarketDataFetcher(config, storage=storage)
 
     lib = "equities-1d-databento"

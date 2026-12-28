@@ -13,7 +13,7 @@ from typing import Literal
 
 import structlog
 
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend
 
 logger = structlog.get_logger(__name__)
 
@@ -72,7 +72,7 @@ class DefragReport:
 
 
 def get_fragmentation_info(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     library: str,
     symbols: list[str] | None = None,
 ) -> DefragReport:
@@ -80,7 +80,7 @@ def get_fragmentation_info(
 
     Parameters
     ----------
-    storage : ArcticStorage
+    storage : StorageBackend
         Storage backend.
     library : str
         Library/bucket name.
@@ -114,7 +114,7 @@ def get_fragmentation_info(
 
 
 def defragment_library(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     library: str,
     symbols: list[str] | None = None,
     *,
@@ -122,11 +122,11 @@ def defragment_library(
     segment_size: int | None = None,
     dry_run: bool = False,
 ) -> DefragReport:
-    """Defragment symbols in an ArcticDB library.
+    """Defragment symbols in a library.
 
     Parameters
     ----------
-    storage : ArcticStorage
+    storage : StorageBackend
         Storage backend.
     library : str
         Library/bucket name.

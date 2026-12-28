@@ -16,7 +16,7 @@ import pandas as pd
 import psutil
 import structlog
 
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend
 
 logger = structlog.get_logger(__name__)
 
@@ -149,7 +149,7 @@ class ByteCounter:
 
 
 def compute_symbol_sizes(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     library: str,
     symbols: list[str],
 ) -> int:
@@ -161,7 +161,7 @@ def compute_symbol_sizes(
     return sum(storage.get_symbol_size(library, sym) for sym in symbols)
 
 
-def compute_library_size(storage: ArcticStorage, library: str) -> int:
+def compute_library_size(storage: StorageBackend, library: str) -> int:
     """Return the total compressed size of the entire *library*.
 
     Uses a single ``get_sizes()`` scan — one backend round-trip instead of

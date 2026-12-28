@@ -9,7 +9,7 @@ import pandas as pd
 import structlog
 
 from fin3.schemas import AssetType, Resolution
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend
 
 if TYPE_CHECKING:
     from fin3.calendar.exchange import CalendarStrategy
@@ -78,7 +78,7 @@ class LibraryOverview:
 
 
 def inspect_library(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     library: str,
     resolution: Resolution,
     *,
@@ -90,7 +90,7 @@ def inspect_library(
 
     Parameters
     ----------
-    storage : ArcticStorage
+    storage : StorageBackend
         Storage backend to read from.
     library : str
         Library/bucket name (e.g. ``equities-1d-databento``).
@@ -162,7 +162,7 @@ def inspect_library(
 
 
 def _profile_symbol(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     library: str,
     symbol: str,
     resolution: Resolution,

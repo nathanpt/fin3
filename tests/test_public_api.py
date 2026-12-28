@@ -22,7 +22,10 @@ from fin3.exceptions import CostLimitExceededError
 from fin3.providers import ProviderRegistry
 from fin3.providers.base import ChainProvider, DataProvider
 from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend, create_storage
 from fin3.storage.locking import LockAcquisitionError, SymbolLock
+from fin3.storage.memory import MemoryStorage
+from fin3.storage.parquet import ParquetStorage
 
 
 class TestPublicExports:
@@ -46,10 +49,14 @@ class TestPublicExports:
             "FredConfig": FredConfig,
             "LockConfig": LockConfig,
             "MassiveConfig": MassiveConfig,
+            "MemoryStorage": MemoryStorage,
             "MinioConfig": MinioConfig,
+            "ParquetStorage": ParquetStorage,
             "ProviderConfig": ProviderConfig,
             "ProviderRegistry": ProviderRegistry,
+            "StorageBackend": StorageBackend,
             "YahooConfig": YahooConfig,
+            "create_storage": create_storage,
         }
         for name, expected_obj in expected.items():
             assert name in fin3.__all__
@@ -70,5 +77,9 @@ class TestPublicExports:
         for name in fin3.storage.__all__:
             assert hasattr(fin3.storage, name)
         assert fin3.storage.ArcticStorage is ArcticStorage
+        assert fin3.storage.MemoryStorage is MemoryStorage
+        assert fin3.storage.ParquetStorage is ParquetStorage
+        assert fin3.storage.StorageBackend is StorageBackend
+        assert fin3.storage.create_storage is create_storage
         assert fin3.storage.SymbolLock is SymbolLock
         assert fin3.storage.LockAcquisitionError is LockAcquisitionError

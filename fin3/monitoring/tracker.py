@@ -41,7 +41,7 @@ from fin3.monitoring.tmux import create_monitor_pane, is_in_tmux, kill_pane
 if TYPE_CHECKING:
     from fin3.providers.base import DataProvider
     from fin3.schemas import Resolution
-    from fin3.storage.arctic import ArcticStorage
+    from fin3.storage.base import StorageBackend
 
 logger = structlog.get_logger(__name__)
 
@@ -101,7 +101,7 @@ class ResourceTracker:
 
     def __init__(
         self,
-        storage: ArcticStorage,
+        storage: StorageBackend,
         provider: DataProvider | None,
         library: str,
         symbols: list[str],
@@ -111,7 +111,7 @@ class ResourceTracker:
 
         Parameters
         ----------
-        storage : ArcticStorage
+        storage : StorageBackend
             Storage backend for disk-size measurements.
         provider : DataProvider or None
             Provider instance (wrapped for byte counting). ``None`` (storage

@@ -295,17 +295,18 @@ class ClientConfig(BaseSettings):
 
     Loaded from ``.env`` or environment variables with ``FIN3_`` prefix.
     Nested fields use ``__`` delimiter (e.g. ``FIN3_MINIO__ENDPOINT``).
-    Configure either ``minio`` (S3/MinIO) or ``storage_uri``
-    (``"lmdb://<path>"`` or ``"mem://"``), or construct directly via
-    :meth:`from_lmdb`, :meth:`from_memory`, or :meth:`from_env`.
+    Configure either ``minio`` (S3/MinIO, requires ``fin3[arcticdb]``) or
+    ``storage_uri`` (``"parquet://<path>"``, ``"mem://"``, or
+    ``"lmdb://<path>"``), or construct directly via :meth:`from_parquet`,
+    :meth:`from_memory`, :meth:`from_lmdb`, or :meth:`from_env`.
 
     Parameters
     ----------
     minio : MinioConfig or None
         MinIO / S3 connection settings. Mutually exclusive with ``storage_uri``.
     storage_uri : str or None
-        Local storage URI (``"lmdb://<path>"`` or ``"mem://"``). Mutually
-        exclusive with ``minio``.
+        Local storage URI (``"parquet://<path>"``, ``"mem://"``, or
+        ``"lmdb://<path>"``). Mutually exclusive with ``minio``.
     providers : dict[str, ProviderConfig]
         Mapping of provider name to its config model.
     log_level : str
@@ -350,17 +351,19 @@ class ClientConfig(BaseSettings):
         stripped = value.strip()
         if stripped == "mem://":
             return "mem://"
-        if stripped.startswith("lmdb://"):
-            path = stripped[len("lmdb://") :]
-            if not path.strip():
-                raise ValueError(
-                    "Invalid storage_uri: supported schemes are "
-                    "'lmdb://<path>' (with a non-empty path) and 'mem://'."
-                )
-            return stripped
+        for scheme in ("parquet://", "lmdb://"):
+            if stripped.startswith(scheme):
+                path = stripped[len(scheme) :]
+                if not path.strip():
+                    raise ValueError(
+                        "Invalid storage_uri: supported schemes are "
+                        "'parquet://<path>', 'lmdb://<path>' (with a non-empty path), "
+                        "and 'mem://'."
+                    )
+                return stripped
         raise ValueError(
             "Invalid storage_uri: supported schemes are "
-            "'lmdb://<path>' and 'mem://'."
+            "'parquet://<path>', 'lmdb://<path>', and 'mem://'."
         )
 
     @model_validator(mode="after")
@@ -368,7 +371,7 @@ class ClientConfig(BaseSettings):
         if self.minio is None and self.storage_uri is None:
             raise ValueError(
                 "Configure either 'minio' or 'storage_uri' "
-                "(e.g. 'lmdb://./fin3-data' or 'mem://')."
+                "(e.g. 'parquet://./fin3-data', 'mem://', or 'lmdb://./fin3-data')."
             )
         if self.minio is not None and self.storage_uri is not None:
             raise ValueError(
@@ -408,6 +411,28 @@ class ClientConfig(BaseSettings):
             log_format=log_format,
         )
         return config
+
+    @classmethod
+    def from_parquet(
+        cls,
+        path: str | Path,
+        *,
+        providers: dict[str, ProviderConfig] | None = None,
+        lock: LockConfig | None = None,
+        log_level: str = "INFO",
+        log_format: str = "json",
+    ) -> ClientConfig:
+        """Construct a local Parquet-backed configuration without reading env or ``.env``."""
+        path_str = str(path).strip()
+        if not path_str:
+            raise ValueError("Parquet storage path must not be empty.")
+        return cls._from_local(
+            storage_uri=f"parquet://{path_str}",
+            providers=providers,
+            lock=lock,
+            log_level=log_level,
+            log_format=log_format,
+        )
 
     @classmethod
     def from_lmdb(

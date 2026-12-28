@@ -10,12 +10,21 @@ import urllib.request
 import warnings
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, ContextManager, Iterator, cast
+from typing import TYPE_CHECKING, Any, ContextManager, Iterator, cast
 
-import arcticdb as adb
 import pandas as pd
 import structlog
-from arcticdb.version_store.admin_tools import sum_sizes
+
+if TYPE_CHECKING:
+    import arcticdb as adb
+    from arcticdb.version_store.admin_tools import sum_sizes
+else:
+    try:
+        import arcticdb as adb
+        from arcticdb.version_store.admin_tools import sum_sizes
+    except ImportError:  # pragma: no cover - exercised in no-arcticdb CI
+        adb = None
+        sum_sizes = None
 
 from fin3.config.settings import ClientConfig, LockConfig, MinioConfig
 from fin3.exceptions import ConfigurationError, StorageError
@@ -24,6 +33,15 @@ from fin3.storage.locking import SymbolLock
 logger = structlog.get_logger(__name__)
 
 _S3_LIB_NAME = "main"
+
+
+def _require_arcticdb() -> None:
+    """Raise ConfigurationError when the optional ``arcticdb`` extra is absent."""
+    if adb is None or sum_sizes is None:
+        raise ConfigurationError(
+            "ArcticDB storage requires the optional 'arcticdb' extra. "
+            "Install it with: pip install 'fin3[arcticdb]'"
+        )
 
 
 @contextmanager
@@ -69,6 +87,7 @@ class ArcticStorage:
             Cross-process locking configuration. Pass ``None`` or a config
             with ``enabled=False`` to disable locking.
         """
+        _require_arcticdb()
         self._config = config
         self._scheme = "s3s" if config.secure else "s3"
         self._host, _, self._port = config.endpoint.partition(":")
@@ -120,6 +139,7 @@ class ArcticStorage:
         ``__<scheme>__``; native constructor failures propagate unchanged.
         """
         scheme = uri.partition("://")[0]
+        _require_arcticdb()
         storage = cls.__new__(cls)
         storage._config = MinioConfig(endpoint=scheme, access_key="", secret_key="")
         storage._scheme = scheme
@@ -178,7 +198,9 @@ class ArcticStorage:
 
         Uses ``config.storage_uri`` (``"mem://"`` or ``"lmdb://<path>"``) when
         set, otherwise connects to ``config.minio`` with ``config.lock``.
+        Requires the optional ``fin3[arcticdb]`` extra.
         """
+        _require_arcticdb()
         if config.storage_uri is not None:
             if config.storage_uri == "mem://":
                 return cls.from_memory(lock=None)

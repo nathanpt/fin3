@@ -50,7 +50,7 @@ from fin3.options_schemas import (
 )
 from fin3.providers.base import ChainProvider
 from fin3.providers.eodhd_options import EodhdOptionsProvider
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend, create_storage
 from fin3.utils.options_validation import validate_chain_frame
 
 logger = structlog.get_logger(__name__)
@@ -166,7 +166,9 @@ def _validate_manifest_consistency(
 class OptionsDataFetcher:
     """Root-snapshot publisher and read-only accessor for options EOD chains."""
 
-    def __init__(self, config: ClientConfig, *, storage: ArcticStorage | None = None) -> None:
+    def __init__(
+        self, config: ClientConfig, *, storage: StorageBackend | None = None
+    ) -> None:
         """Store config and storage; no provider, bucket, or metadata work.
 
         Parameters
@@ -174,13 +176,13 @@ class OptionsDataFetcher:
         config : ClientConfig
             Top-level client configuration (storage/lock plus optional raw
             ``EODHD_API_KEY`` and options provider config).
-        storage : ArcticStorage or None
-            Storage override (tests inject LMDB); default builds
-            ``ArcticStorage.from_config(config)``.
+        storage : StorageBackend or None
+            Storage override; default builds via
+            :func:`fin3.storage.create_storage`.
         """
         self._config = config
-        self._storage = (
-            storage if storage is not None else ArcticStorage.from_config(config)
+        self._storage: StorageBackend = (
+            storage if storage is not None else create_storage(config)
         )
         self._provider: ChainProvider | None = None
 

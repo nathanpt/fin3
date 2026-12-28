@@ -7,8 +7,10 @@
 **Declarative financial time-series data** — fetch, store, validate, and retrieve
 OHLCV bars with production-grade integrity guarantees.
 
-Built on [ArcticDB](https://arcticdb.io/) with [MinIO](https://min.io/)/S3,
-local LMDB, or in-memory storage and pluggable data providers.
+Ships with local Parquet (directly queryable by DuckDB and Polars) and
+in-memory storage out of the box, plus optional [ArcticDB](https://arcticdb.io/)
+(`fin3[arcticdb]`) for [MinIO](https://min.io/)/S3 and LMDB deployments, and
+pluggable data providers.
 
 <div class="grid" markdown>
 
@@ -28,9 +30,10 @@ local LMDB, or in-memory storage and pluggable data providers.
 
     ---
 
-    OHLCV bars in ArcticDB on MinIO/S3, local LMDB (`lmdb://`), or in-memory
-    (`mem://`) with a single canonical schema and UTC-aligned timestamps. One
-    symbol per symbol — no accidental clobbered writes.
+    OHLCV bars in local Parquet (`parquet://`, DuckDB/Polars-readable),
+    in-memory (`mem://`), or optional ArcticDB (`fin3[arcticdb]`) on MinIO/S3
+    or LMDB (`lmdb://`) with a single canonical schema and UTC-aligned
+    timestamps. One file or symbol per ticker — no accidental clobbered writes.
 
 - :material-calendar-clock: **Calendar-aligned by design**
 
@@ -90,8 +93,8 @@ local LMDB, or in-memory storage and pluggable data providers.
     # or with uv
     uv add fin3
 
-    # optional provider extras (Databento / Yahoo Finance / all)
-    pip install "fin3[databento]" "fin3[yfinance]"
+    # optional storage & provider extras
+    pip install "fin3[arcticdb]" "fin3[databento]" "fin3[yfinance]"
     pip install "fin3[all]"
     ```
 
@@ -100,14 +103,15 @@ local LMDB, or in-memory storage and pluggable data providers.
 
 === "2 · Try locally (zero infra)"
 
-    No MinIO server or API key required — use local LMDB (`ClientConfig.from_lmdb`)
-    or in-memory (`ClientConfig.from_memory`) storage with a keyless provider:
+    No MinIO server, ArcticDB extra, or API key required — use local Parquet
+    (`ClientConfig.from_parquet`) or in-memory (`ClientConfig.from_memory`)
+    storage with a keyless provider:
 
     ```python
     from datetime import datetime, timezone
     from fin3 import AssetType, BinanceConfig, ClientConfig, MarketDataFetcher, Resolution
 
-    config = ClientConfig.from_lmdb(
+    config = ClientConfig.from_parquet(
         "./fin3-data",
         providers={"binance": BinanceConfig()},
     )

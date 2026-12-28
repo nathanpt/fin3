@@ -655,11 +655,11 @@ name = "fin3"
 version = "0.6.0"
 source = { editable = "." }
 dependencies = [
-    { name = "arcticdb" },
     { name = "exchange-calendars" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "psutil" },
+    { name = "pyarrow" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -669,8 +669,12 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "arcticdb" },
     { name = "databento" },
     { name = "yfinance" },
+]
+arcticdb = [
+    { name = "arcticdb" },
 ]
 databento = [
     { name = "databento" },
@@ -698,7 +702,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "arcticdb", specifier = ">=5.0" },
+    { name = "arcticdb", marker = "extra == 'all'", specifier = ">=5.0" },
+    { name = "arcticdb", marker = "extra == 'arcticdb'", specifier = ">=5.0" },
     { name = "databento", marker = "extra == 'all'" },
     { name = "databento", marker = "extra == 'databento'" },
     { name = "exchange-calendars", specifier = ">=4.13.2" },
@@ -706,6 +711,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "pandas", specifier = ">=2.0" },
     { name = "psutil", specifier = ">=5.9" },
+    { name = "pyarrow", specifier = ">=14.0" },
     { name = "pydantic-settings", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
@@ -717,7 +723,7 @@ requires-dist = [
     { name = "yfinance", marker = "extra == 'all'" },
     { name = "yfinance", marker = "extra == 'yfinance'" },
 ]
-provides-extras = ["databento", "yfinance", "all", "dev"]
+provides-extras = ["arcticdb", "databento", "yfinance", "all", "dev"]
 
 [package.metadata.requires-dev]
 dev = [

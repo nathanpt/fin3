@@ -16,7 +16,7 @@ from fin3.providers import ProviderRegistry
 from fin3.providers.base import DataProvider
 from fin3.inspect import LibraryOverview, inspect_library
 from fin3.schemas import OHLCV_COLUMNS, AssetType, Resolution, empty_ohlcv, library_name
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend, create_storage
 from fin3.storage.defrag import DefragReport, defragment_library
 from fin3.utils.date_utils import detect_gaps, ensure_utc
 from fin3.monitoring.tracker import ResourceTracker
@@ -34,31 +34,31 @@ class MarketDataFetcher:
         self,
         config: ClientConfig,
         *,
-        storage: ArcticStorage | None = None,
+        storage: StorageBackend | None = None,
         monitor: bool = False,
     ) -> None:
         """Initialise the fetcher with a client configuration.
 
-        Sets up ArcticDB storage, the provider registry, and the metadata
-        store. Logging is not configured automatically — host applications
-        own their logging setup (the ``fin3`` CLI calls
+        Sets up storage, the provider registry, and the metadata store.
+        Logging is not configured automatically — host applications own their
+        logging setup (the ``fin3`` CLI calls
         :func:`fin3.utils.logging.configure_logging` explicitly).
 
         Parameters
         ----------
         config : ClientConfig
-            Top-level configuration including storage (MinIO or local
-            ``storage_uri``), providers, and lock settings.
-        storage : ArcticStorage or None
+            Top-level configuration including storage (Parquet, in-memory,
+            LMDB, or MinIO), providers, and lock settings.
+        storage : StorageBackend or None
             Optional pre-built storage backend to use instead of constructing
-            one via :meth:`ArcticStorage.from_config`.
+            one via :func:`fin3.storage.create_storage`.
         monitor : bool
             If True, enable ``ResourceTracker`` terminal/tmux monitoring by
             default on :meth:`get_data` calls. Defaults to ``False``.
         """
         self._config = config
-        self._storage = (
-            storage if storage is not None else ArcticStorage.from_config(config)
+        self._storage: StorageBackend = (
+            storage if storage is not None else create_storage(config)
         )
         self._providers = ProviderRegistry(config.providers)
         self._metadata = MetadataStore(self._storage)

@@ -31,7 +31,7 @@ from fin3.coverage_schemas import (
 from fin3.exceptions import CoverageError
 from fin3.metadata.asset_profile import MetadataStore
 from fin3.schemas import OHLCV_COLUMNS, AssetType, Resolution, observation_mask
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend
 
 _DAILY_LIBRARY_RE = re.compile(
     r"^([a-z]+)-1d-([A-Za-z0-9][A-Za-z0-9_.-]*)$"
@@ -162,7 +162,7 @@ def _classify_session(
 
 
 def build_coverage_report(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     library: str,
     window_start: date,
     window_end: date,

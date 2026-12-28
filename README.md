@@ -1,10 +1,13 @@
 # fin3
 
 Financial time-series data tooling for downloading, normalizing, validating,
-storing, and retrieving OHLCV bars as pandas DataFrames. Built on
-[ArcticDB](https://arcticdb.io/) (local LMDB, in-memory, or [MinIO](https://min.io/)/S3
-storage), with Databento, Binance, Yahoo Finance, Massive (formerly Polygon.io),
-Cboe, FRED, and EODHD options provider implementations.
+storing, and retrieving OHLCV bars as pandas DataFrames. Ships with
+zero-infrastructure local Parquet (`pyarrow`, directly queryable by DuckDB and
+Polars) and in-memory storage out of the box, plus optional
+[ArcticDB](https://arcticdb.io/) (`fin3[arcticdb]`) for
+[MinIO](https://min.io/)/S3 and LMDB deployments, with Databento, Binance,
+Yahoo Finance, Massive (formerly Polygon.io), Cboe, FRED, and EODHD options
+provider implementations.
 
 Maintained by [Nathan Peet](https://github.com/nathanpt). Nathan uses fin3 to
 download, normalize, and prepare market data for analysis in his automated
@@ -16,7 +19,10 @@ execution or investment performance; no external adoption is claimed.
 - Canonical OHLCV columns (`open`, `high`, `low`, `close`, `volume`) with UTC timestamps.
 - Exchange-session and continuous calendars, gap detection, incremental fetching,
   and calendar alignment.
-- ArcticDB storage backed by MinIO/S3-compatible storage; local LMDB and volatile in-process `ArcticStorage.from_memory()` (`mem://`) stores.
+- Pluggable storage backends (`StorageBackend`): local Parquet (`parquet://`,
+  directly readable by DuckDB/Polars/pandas) and pure in-memory (`mem://`) out
+  of the box, plus optional ArcticDB (`fin3[arcticdb]`) for MinIO/S3 and local
+  LMDB (`lmdb://`).
 - Raw-provider and post-alignment validation, metadata bootstrap, and per-symbol
   cross-process file locking.
 - Integrity auditing, HTML inspection reports, defragmentation, and resource monitoring.
@@ -62,12 +68,13 @@ pip install fin3
 uv add fin3
 ```
 
-Add optional provider extras as needed:
+Add optional storage or provider extras as needed:
 
 ```bash
+pip install "fin3[arcticdb]"    # ArcticDB storage (MinIO/S3 and local LMDB)
 pip install "fin3[databento]"   # Databento SDK
 pip install "fin3[yfinance]"    # Yahoo Finance via yfinance
-pip install "fin3[all]"         # All optional provider extras
+pip install "fin3[all]"         # All optional storage + provider extras
 ```
 
 Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and need no
@@ -81,18 +88,18 @@ cd fin3
 uv sync --all-extras
 ```
 
-### Local quick start (no MinIO or API key required)
+### Local quick start (no MinIO, ArcticDB, or API key required)
 
-Start with local LMDB storage (`ClientConfig.from_lmdb`) or ephemeral in-memory
-storage (`ClientConfig.from_memory`) and a keyless provider such as `binance`,
-`cboe`, or `fred`:
+Start with local Parquet storage (`ClientConfig.from_parquet`) or ephemeral
+in-memory storage (`ClientConfig.from_memory`) and a keyless provider such as
+`binance`, `cboe`, or `fred`:
 
 ```python
 from datetime import datetime, timezone
 
 from fin3 import AssetType, BinanceConfig, ClientConfig, MarketDataFetcher, Resolution
 
-config = ClientConfig.from_lmdb(
+config = ClientConfig.from_parquet(
     "./fin3-data",
     providers={"binance": BinanceConfig()},
 )
@@ -110,10 +117,14 @@ btc = df["BTC-USD"]
 closes = df[("BTC-USD", "close")]
 ```
 
-Local storage can also be configured through `FIN3_STORAGE_URI=lmdb://./fin3-data`
-or `FIN3_STORAGE_URI=mem://` without running MinIO.
+Stored files live at `./fin3-data/<library>/<symbol>.parquet` and can be
+queried directly with pandas, Polars, or DuckDB (for example,
+`SELECT * FROM read_parquet('./fin3-data/crypto-1d-binance/BTC-USD.parquet')`).
+Local storage can also be configured through
+`FIN3_STORAGE_URI=parquet://./fin3-data` or `FIN3_STORAGE_URI=mem://` (or
+`lmdb://./fin3-data` with `fin3[arcticdb]`) without running MinIO.
 
-### Production setup (MinIO + `.env`)
+### Production setup (MinIO + `.env`, requires `fin3[arcticdb]`)
 
 For shared S3-compatible storage, point an uncommitted `.env` file at your MinIO
 instance and supply provider credentials (the storage credentials below are

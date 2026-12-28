@@ -31,7 +31,7 @@ from fin3.manifest import ResolvedDataset, ResolvedManifest
 from fin3.providers import ProviderRegistry
 from fin3.providers.base import ChainProvider, DataProvider
 from fin3.schemas import METADATA_LIBRARY, AssetType, observation_mask
-from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend, create_storage
 from fin3.utils.validation import validate_storage_artifact
 
 logger = structlog.get_logger(__name__)
@@ -264,7 +264,7 @@ def _expected_chunks(
 
 
 def _stored_index(
-    storage: ArcticStorage, library: str, symbol: str
+    storage: StorageBackend, library: str, symbol: str
 ) -> pd.DatetimeIndex | None:
     """Return the stored UTC index for a symbol, or None when absent."""
     df = storage.read(library, symbol, columns=["volume"])
@@ -300,7 +300,7 @@ def _group_missing(
 
 
 def _plan_symbol(
-    storage: ArcticStorage,
+    storage: StorageBackend,
     dataset: ResolvedDataset,
     symbol: str,
     resolved_at: datetime,
@@ -454,10 +454,10 @@ def _is_sha256_hex(value: object) -> bool:
 
 
 class ManifestRunner:
-    """Plans and applies declarative manifests against ArcticDB storage."""
+    """Plans and applies declarative manifests against configured storage."""
 
     def __init__(
-        self, config: ClientConfig, *, storage: ArcticStorage | None = None
+        self, config: ClientConfig, *, storage: StorageBackend | None = None
     ) -> None:
         """Initialise the runner.
 
@@ -465,15 +465,13 @@ class ManifestRunner:
         ----------
         config : ClientConfig
             Top-level configuration (storage, providers, lock settings).
-        storage : ArcticStorage or None
-            Storage backend override (e.g. an LMDB-backed instance in
-            tests). Defaults to ``ArcticStorage.from_config(config)``.
+        storage : StorageBackend or None
+            Storage backend override. Defaults to
+            :func:`fin3.storage.create_storage`.
         """
         self._config = config
-        self._storage = (
-            storage
-            if storage is not None
-            else ArcticStorage.from_config(config)
+        self._storage: StorageBackend = (
+            storage if storage is not None else create_storage(config)
         )
         self._provider_cache: dict[str, DataProvider] = {}
 

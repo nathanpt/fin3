@@ -10,12 +10,13 @@ pip install fin3
 uv pip install fin3
 ```
 
-Install optional provider extras as needed:
+Install optional storage or provider extras as needed:
 
 ```bash
+pip install "fin3[arcticdb]"    # ArcticDB storage (MinIO/S3 and local LMDB)
 pip install "fin3[databento]"   # Databento SDK
 pip install "fin3[yfinance]"    # Yahoo Finance via yfinance
-pip install "fin3[all]"         # All optional provider extras
+pip install "fin3[all]"         # All optional storage + provider extras
 ```
 
 Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and require no
@@ -47,12 +48,14 @@ uv pip install "fin3[databento] @ git+https://github.com/nathanpt/fin3.git"
 ## Prerequisites
 
 - **Storage backend** — choose either:
-    - **Local LMDB or in-memory storage** (zero infrastructure — no MinIO
-      required): use `ClientConfig.from_lmdb("./fin3-data", ...)`,
-      `ClientConfig.from_memory(...)`, or `FIN3_STORAGE_URI=lmdb://./fin3-data`
-      / `FIN3_STORAGE_URI=mem://`.
-    - **MinIO / S3-compatible storage** for shared or production deployments
-      (`FIN3_MINIO__*`).
+    - **Local Parquet or in-memory storage** (zero infrastructure, no ArcticDB
+      required): use `ClientConfig.from_parquet("./fin3-data", ...)`,
+      `ClientConfig.from_memory(...)`, or
+      `FIN3_STORAGE_URI=parquet://./fin3-data` / `FIN3_STORAGE_URI=mem://`.
+      Parquet files live at `<root>/<library>/<symbol>.parquet` and can be
+      queried directly by DuckDB, Polars, or pandas.
+    - **ArcticDB on MinIO / S3 or local LMDB** (requires `pip install "fin3[arcticdb]"`):
+      use `FIN3_MINIO__*` or `ClientConfig.from_lmdb("./fin3-data", ...)`.
 - A **data provider** — pick one or more:
     - **Databento** for institutional-grade equities/futures (paid; requires
       `fin3[databento]`)
@@ -76,16 +79,16 @@ missing fails at first use, not at construction.
 
 ## Setup
 
-### Local zero-infrastructure setup (no MinIO required)
+### Local zero-infrastructure setup (no MinIO or ArcticDB required)
 
-For local scripts, notebooks, or quick experiments, store bars in a local LMDB
-directory or an ephemeral in-memory store:
+For local scripts, notebooks, or quick experiments, store bars in local Parquet
+files (`ParquetStorage`) or an ephemeral in-memory store (`MemoryStorage`):
 
 ```python
 from fin3 import BinanceConfig, ClientConfig, MarketDataFetcher
 
-# Persistent local LMDB store
-config = ClientConfig.from_lmdb(
+# Persistent local Parquet store (directly readable by DuckDB / Polars / pandas)
+config = ClientConfig.from_parquet(
     "./fin3-data",
     providers={"binance": BinanceConfig()},
 )
@@ -100,7 +103,7 @@ You can also configure local storage via `.env` or environment variables using
 `FIN3_STORAGE_URI`:
 
 ```bash
-FIN3_STORAGE_URI=lmdb://./fin3-data   # or: mem://
+FIN3_STORAGE_URI=parquet://./fin3-data   # or: mem:// (or lmdb:// with fin3[arcticdb])
 FIN3_PROVIDERS__BINANCE__PROVIDER_TYPE=binance
 ```
 
@@ -112,7 +115,7 @@ from fin3 import ClientConfig, MarketDataFetcher
 fetcher = MarketDataFetcher(ClientConfig.from_env())
 ```
 
-### Configure MinIO / S3 via `.env`
+### Configure MinIO / S3 via `.env` (requires `fin3[arcticdb]`)
 
 Create a `.env` file in your project root:
 

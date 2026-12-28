@@ -3,6 +3,35 @@
 All notable changes to fin3 are documented here. Versions follow 0.x minor
 bumps for new features; dates are UTC.
 
+## Unreleased
+
+### Added
+
+- **Pluggable storage backends with local Parquet and pure in-memory defaults
+  (ADR 0012)**:
+  - Added `StorageBackend` (`Protocol`) and `create_storage(config)` router in
+    `fin3.storage.base` (re-exported from `fin3` and `fin3.storage`).
+  - Added `ParquetStorage` (`parquet://<path>` and
+    `ClientConfig.from_parquet(path, ...)`) backed by PyArrow: one atomically
+    replaced `.parquet` file per symbol with Snappy compression, sorted row
+    groups (`row_group_size=100_000`), and embedded `fin3:metadata` schema
+    key-value metadata for torn-read-proof `read_with_metadata()`. Files are
+    directly queryable by DuckDB, Polars, pandas, and Spark.
+  - Added pure-pandas `MemoryStorage` (`mem://`) so `ClientConfig.from_memory()`
+    works without ArcticDB installed.
+  - Added `fin3[arcticdb]` optional extra (also included in `fin3[all]`) and a
+    `base-no-arcticdb` CI job verifying zero-ArcticDB operation.
+
+### Changed
+
+- **Breaking packaging change — `arcticdb` is now optional (`fin3[arcticdb]`)**:
+  moved `arcticdb>=5.0` from core `dependencies` to `[project.optional-dependencies]`
+  (`arcticdb` and `all`) and added `pyarrow>=14.0` to core `dependencies`.
+  Existing users connecting to MinIO/S3 (`MinioConfig`) or local LMDB
+  (`lmdb://`) should install `pip install "fin3[arcticdb]"` (or `fin3[all]`);
+  attempting to use ArcticDB storage without the extra raises an actionable
+  `ConfigurationError`.
+
 ## 0.6.0 — 2026-12-28
 
 ### Added

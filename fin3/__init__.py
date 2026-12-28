@@ -35,12 +35,15 @@ from fin3.providers import ProviderRegistry
 from fin3.providers.base import ChainProvider, DataProvider
 from fin3.schemas import AssetType, Resolution
 from fin3.storage.arctic import ArcticStorage
+from fin3.storage.base import StorageBackend, create_storage
 from fin3.storage.defrag import (
     DefragReport,
     SymbolDefragResult,
     defragment_library,
     get_fragmentation_info,
 )
+from fin3.storage.memory import MemoryStorage
+from fin3.storage.parquet import ParquetStorage
 from fin3.utils.integrity import IntegrityIssue, IntegrityReport, check_integrity
 
 __all__ = [
@@ -68,8 +71,10 @@ __all__ = [
     "LockConfig",
     "MarketDataFetcher",
     "MassiveConfig",
+    "MemoryStorage",
     "MinioConfig",
     "OptionsDataFetcher",
+    "ParquetStorage",
     "ProviderConfig",
     "ProviderError",
     "ProviderRateLimitError",
@@ -80,11 +85,13 @@ __all__ = [
     "ResourceReport",
     "ResourceTracker",
     "SchemaValidationError",
+    "StorageBackend",
     "StorageError",
     "SymbolDefragResult",
     "SymbolProfile",
     "YahooConfig",
     "check_integrity",
+    "create_storage",
     "defragment_library",
     "get_fragmentation_info",
     "inspect_library",

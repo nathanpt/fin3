@@ -28,3 +28,43 @@ jobs:
         run: uv run --no-sync pytest tests/ -q
       - name: Offline verification (scripts/verify.py all)
         run: uv run --no-sync python scripts/verify.py all
+
+  base-no-arcticdb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+      - name: Install base package without optional extras
+        run: uv sync
+      - name: Confirm arcticdb is absent
+        run: |
+          uv run --no-sync python -c "
+          import importlib.util
+          assert importlib.util.find_spec('arcticdb') is None, 'arcticdb must not be installed in base env'
+          import fin3
+          assert fin3.ParquetStorage and fin3.MemoryStorage and fin3.StorageBackend
+          "
+      - name: Run zero-ArcticDB unit tests
+        run: |
+          uv run --no-sync pytest \
+            tests/test_storage_conformance.py \
+            tests/test_parquet_storage.py \
+            tests/test_config.py \
+            tests/test_public_api.py \
+            tests/test_schemas.py \
+            tests/test_validation.py \
+            tests/test_integrity.py \
+            tests/test_calendar.py \
+            tests/test_gap_detection.py \
+            tests/test_exceptions.py \
+            tests/test_locking.py \
+            tests/test_manifest.py \
+            tests/test_coverage_schemas.py \
+            tests/test_options_schemas.py \
+            tests/test_verify_script.py \
+            -q
+      - name: Offline verification without ArcticDB (scripts/verify.py all)
+        run: uv run --no-sync python scripts/verify.py all

@@ -23,15 +23,15 @@ def _meta_symbol(symbol: str) -> str:
 
 
 class MetadataStore:
-    """Stores per-symbol lifecycle metadata in the ``fin3.metadata`` ArcticDB library."""
+    """Stores per-symbol lifecycle metadata in the ``fin3-metadata`` library."""
 
     def __init__(self, storage: Any) -> None:
         """Initialise the metadata store.
 
         Parameters
         ----------
-        storage : ArcticStorage
-            Storage backend used to access the metadata ArcticDB library.
+        storage : StorageBackend
+            Storage backend used to access the metadata library.
         """
         self._storage = storage
 

@@ -15,6 +15,8 @@ from fin3.config.settings import (
 )
 from fin3.schemas import empty_ohlcv
 from fin3.storage.arctic import ArcticStorage
+from fin3.storage.memory import MemoryStorage
+from fin3.storage.parquet import ParquetStorage
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +41,16 @@ def _isolate_unit_env(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
 @pytest.fixture
 def lmdb_path(tmp_path: Path) -> str:
     return str(tmp_path / "test_lmdb")
+
+
+@pytest.fixture
+def parquet_storage(tmp_path: Path) -> ParquetStorage:
+    return ParquetStorage(tmp_path / "test_parquet")
+
+
+@pytest.fixture
+def memory_storage() -> MemoryStorage:
+    return MemoryStorage()
 
 
 @pytest.fixture
