@@ -37,8 +37,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: "3.12"
-      - name: Install base package without optional extras
-        run: uv sync
+      - name: Install base package without optional storage/provider extras
+        run: uv sync --extra dev
       - name: Confirm arcticdb is absent
         run: |
           uv run --no-sync python -c "
@@ -48,6 +48,8 @@ jobs:
           assert fin3.ParquetStorage and fin3.MemoryStorage and fin3.StorageBackend
           "
       - name: Run zero-ArcticDB unit tests
+        env:
+          UV_NO_SYNC: "1"
         run: |
           uv run --no-sync pytest \
             tests/test_storage_conformance.py \
@@ -67,4 +69,6 @@ jobs:
             tests/test_verify_script.py \
             -q
       - name: Offline verification without ArcticDB (scripts/verify.py all)
+        env:
+          UV_NO_SYNC: "1"
         run: uv run --no-sync python scripts/verify.py all
