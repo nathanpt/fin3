@@ -18,6 +18,17 @@ bumps for new features; dates are UTC.
 - **PEP 561 inline typing support**: added `fin3/py.typed` (included via
   `[tool.setuptools.package-data]`) so downstream `mypy`/`pyright` consumers
   receive type information from `fin3`.
+- **Curated top-level and subpackage exports**: exported `ArcticStorage`,
+  `MinioConfig`, `LockConfig`, all provider config models, `ProviderConfig`,
+  `ProviderRegistry`, `DataProvider`, `ChainProvider`, and
+  `CostLimitExceededError` from `fin3` (and populated `fin3.config` and
+  `fin3.storage` package exports). Daily coverage v1 remains scoped to
+  `fin3.coverage` / `fin3.coverage_schemas` / `fin3.exceptions` per ADR 0009.
+- **PyPI package metadata, `all` extra, and Python 3.11–3.13 CI matrix**:
+  added `license`, `authors`, `keywords`, `classifiers`, `[project.urls]`, and
+  `fin3[all]` (`databento` + `yfinance`) to `pyproject.toml`; expanded
+  `.github/workflows/test.yml` to run `ruff`, `mypy`, `pytest`, and
+  `scripts/verify.py all` across Python 3.11, 3.12, and 3.13.
 - **Daily bar coverage contract v1 (`feat-025`, ADR 0009)**:
   `fin3.coverage.build_coverage_report(storage, library, window_start,
   window_end, *, lifecycle_source="fin3-metadata")` computes an immutable,

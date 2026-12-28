@@ -15,6 +15,7 @@ Install optional provider extras as needed:
 ```bash
 pip install "fin3[databento]"   # Databento SDK
 pip install "fin3[yfinance]"    # Yahoo Finance via yfinance
+pip install "fin3[all]"         # All optional provider extras
 ```
 
 Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and require no
@@ -81,8 +82,7 @@ For local scripts, notebooks, or quick experiments, store bars in a local LMDB
 directory or an ephemeral in-memory store:
 
 ```python
-from fin3 import ClientConfig, MarketDataFetcher
-from fin3.config.settings import BinanceConfig
+from fin3 import BinanceConfig, ClientConfig, MarketDataFetcher
 
 # Persistent local LMDB store
 config = ClientConfig.from_lmdb(

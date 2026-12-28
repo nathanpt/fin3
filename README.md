@@ -67,6 +67,7 @@ Add optional provider extras as needed:
 ```bash
 pip install "fin3[databento]"   # Databento SDK
 pip install "fin3[yfinance]"    # Yahoo Finance via yfinance
+pip install "fin3[all]"         # All optional provider extras
 ```
 
 Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and need no
@@ -89,8 +90,7 @@ storage (`ClientConfig.from_memory`) and a keyless provider such as `binance`,
 ```python
 from datetime import datetime, timezone
 
-from fin3 import AssetType, ClientConfig, MarketDataFetcher, Resolution
-from fin3.config.settings import BinanceConfig
+from fin3 import AssetType, BinanceConfig, ClientConfig, MarketDataFetcher, Resolution
 
 config = ClientConfig.from_lmdb(
     "./fin3-data",

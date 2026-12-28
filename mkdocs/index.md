@@ -90,8 +90,9 @@ local LMDB, or in-memory storage and pluggable data providers.
     # or with uv
     uv add fin3
 
-    # optional provider extras (Databento / Yahoo Finance)
+    # optional provider extras (Databento / Yahoo Finance / all)
     pip install "fin3[databento]" "fin3[yfinance]"
+    pip install "fin3[all]"
     ```
 
     Binance, Massive, Cboe, FRED, and EODHD options use stdlib HTTP and need no
@@ -104,8 +105,7 @@ local LMDB, or in-memory storage and pluggable data providers.
 
     ```python
     from datetime import datetime, timezone
-    from fin3 import AssetType, ClientConfig, MarketDataFetcher, Resolution
-    from fin3.config.settings import BinanceConfig
+    from fin3 import AssetType, BinanceConfig, ClientConfig, MarketDataFetcher, Resolution
 
     config = ClientConfig.from_lmdb(
         "./fin3-data",
