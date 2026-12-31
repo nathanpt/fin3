@@ -11,12 +11,12 @@ ArcticDB size queries or the monitoring pipeline.
 
 ## What Was Built
 
-Phase 2 roadmap item **"Resource monitoring — disk/memory/network tracking"**.
+Resource monitoring feature **"Resource monitoring — disk/memory/network tracking"**.
 
-A `ResourceTracker` context manager that instruments every `get_data()` call
-and surfaces resource usage via a **live info bar** plus a summary panel on
-completion. **On by default** — wired into `MarketDataFetcher.get_data()`, no
-flags needed. Display is environment-aware:
+A `ResourceTracker` context manager that instruments `get_data()` calls and
+surfaces resource usage via a **live info bar** plus a summary panel on
+completion. **Opt-in** — enable with `monitor=True` on `MarketDataFetcher(...)`
+or `get_data(...)`; disabled by default. Display is environment-aware:
 
 - **Inside tmux**: a dedicated monitor pane opens (separate process reading
   a shared JSON metrics file at 2 fps).
@@ -34,7 +34,7 @@ flags needed. Display is environment-aware:
 - `tmux.py` uses `sys.executable` so the pane runs under the same venv as
   the parent (critical when fin3 lives in a project venv, not system-wide)
 
-See `mkdocs/USAGE.md` → "Resource Monitoring" for usage and example output.
+See the Usage Guide → "Resource Monitoring" for usage and example output.
 
 ---
 
@@ -55,8 +55,7 @@ N symbols double-counts them (reported 14.3 MB vs the true 11.9 MB).
 ### The fix
 
 ArcticDB exposes a single-call library-level size API:
-`lib.admin_tools().get_sizes()` — documented in
-`docs/arcticdb_docs/tutorials-library_sizes.md`.
+`lib.admin_tools().get_sizes()` — see ArcticDB's admin-tools documentation.
 
 - Added `ArcticStorage.get_library_size()` — one `get_sizes()` scan for the
   whole-library total. One backend round-trip instead of N, and the correct

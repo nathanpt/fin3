@@ -22,3 +22,9 @@ Options chain providers implement `ChainProvider` and resolve only via
 ::: fin3.providers.yfinance.YahooProvider
     options:
       show_root_heading: true
+::: fin3.providers.cboe.CboeProvider
+    options:
+      show_root_heading: true
+::: fin3.providers.fred.FredProvider
+    options:
+      show_root_heading: true

@@ -6,7 +6,7 @@ cost tolerance, and data-quality needs. This page compares the **providers**
 fin3 supports, then dives into the **Databento dataset variants** (the
 deepest, most nuanced source).
 
-Audited 2025-05-26 (Databento figures); updated 2026-06-30 to cover Massive.
+Audited 2025-05-26 (Databento figures); updated 2026-12-30 to cover all current providers.
 
 ## Provider Comparison
 
@@ -16,10 +16,15 @@ Audited 2025-05-26 (Databento figures); updated 2026-06-30 to cover Massive.
 | **Massive** (was Polygon.io) | US equities headline (options/forex/futures/crypto also available) | Paid subscription, limited free tier | API key | Tier-dependent | ❌ Not enforced (subscription) | Raw |
 | **Yahoo Finance** | US equities/ETFs (also FX, indices, futures, crypto via Yahoo) | Free | None (keyless scraper) | Limited (`1m`→7d … `60m`→730d); daily unlimited | N/A (free) | Raw |
 | **Binance** | Crypto spot | Free | Optional key (higher weight) | Deep | N/A (free) | Raw |
+| **Cboe** | US index close levels (`VIX`, `VIX3M`, daily) | Free | None (keyless CSV) | Full daily history | N/A (free) | Close-only |
+| **FRED** | US risk-free rates (`DTB3`, `SOFR`, daily) | Free | None (keyless CSV) | Full daily history | N/A (free) | Rate level |
+| **EODHD options** | US equity/ETF EOD option chains (`OptionsDataFetcher`) | Paid API key for `backfill()`; reads keyless | API key (`backfill()`) | Historical EOD snapshots | N/A (`per_run_max_requests` cap) | As published |
 
-All providers normalize to the canonical OHLCV schema with a UTC
+OHLCV providers normalize to the canonical OHLCV schema with a UTC
 `DatetimeIndex`. **Raw-default** across the board (split/dividend-unadjusted)
 for cross-provider parity; flip via each provider's config for adjusted prices.
+EODHD options chains use the separate chain schema described in
+[Options EOD chains](options-eodhd.md).
 
 ### How to choose
 
@@ -31,6 +36,10 @@ for cross-provider parity; flip via each provider's config for adjusted prices.
 - **Institutional equities/futures, depth (MBO/MBP), precise per-query cost
   control** → **Databento** (usage-based; the only provider where
   `max_cost` is a real budget guardrail).
+- **Keyless daily index closes or risk-free rates** → **Cboe** (`VIX`/`VIX3M`)
+  or **FRED** (`DTB3`/`SOFR`).
+- **Historical US option chains** → **EODHD options** via `OptionsDataFetcher`
+  (see [Options EOD chains](options-eodhd.md)).
 
 ### Provider notes
 
@@ -88,6 +97,30 @@ and data are unchanged, and `api.massive.com` is the rebrand host
   Binance's `USDT` quote (`BTCUSDT`) automatically.
 - **Caveat**: if `api.binance.com` is geo-blocked, point `BinanceConfig` at a
   public mirror like `https://data-api.binance.vision`.
+
+#### Cboe
+
+- **Cost model**: free, keyless full-history CSV downloads.
+- **Coverage**: daily close levels for `VIX` and `VIX3M`, aligned to the NYSE
+  (`XNYS`) calendar and stored with `volume=0.0`.
+- **Terms**: personal, non-commercial research use under Cboe website terms;
+  do not redistribute.
+
+#### FRED
+
+- **Cost model**: free, keyless `fredgraph.csv` downloads.
+- **Coverage**: daily annualized percent rates for `DTB3` and `SOFR`, aligned
+  to `XNYS` and stored with `volume=0.0`; negative rates are preserved and `.`
+  missing markers are omitted.
+
+#### EODHD options
+
+- **Cost model**: keyed for `backfill()`, keyless for reads; enforce a per-run
+  request cap with `per_run_max_requests`.
+- **Coverage**: historical US equity/ETF end-of-day option chains through
+  `OptionsDataFetcher`; the `multiplier` column is always NaN because the
+  source publishes no multiplier.
+- **Contract**: see [Options EOD chains](options-eodhd.md).
 
 ---
 

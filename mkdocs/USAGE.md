@@ -727,6 +727,9 @@ Fin3Error
 │   ├── ProviderTimeoutError
 │   └── ProviderRateLimitError
 ├── StorageError             # ArcticDB / MinIO issues
+├── CostLimitExceededError   # Provider cost estimate exceeds max_cost
+├── RequestLimitExceededError # Per-run request cap reached
+├── CoverageError            # Unsupported coverage input or failed check
 └── DataValidationError      # Data failed validation
     ├── SchemaValidationError  # Duplicates, wrong columns
     └── BoundaryMismatchError  # Reindexed data doesn't cover expected range

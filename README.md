@@ -1,6 +1,12 @@
 # fin3
 
-Financial time-series data tooling for downloading, normalizing, validating,
+[![PyPI version](https://img.shields.io/pypi/v/fin3.svg)](https://pypi.org/project/fin3/)
+[![Python versions](https://img.shields.io/pypi/pyversions/fin3.svg)](https://pypi.org/project/fin3/)
+[![CI](https://github.com/nathanpt/fin3/actions/workflows/test.yml/badge.svg)](https://github.com/nathanpt/fin3/actions/workflows/test.yml)
+[![Docs](https://github.com/nathanpt/fin3/actions/workflows/docs.yml/badge.svg)](https://nathanpt.github.io/fin3/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/nathanpt/fin3/blob/main/LICENSE)
+
+Financial time-series data library for downloading, normalizing, validating,
 storing, and retrieving OHLCV bars as pandas DataFrames. Ships with
 zero-infrastructure local Parquet (`pyarrow`, directly queryable by DuckDB and
 Polars) and in-memory storage out of the box, plus optional
@@ -9,10 +15,8 @@ Polars) and in-memory storage out of the box, plus optional
 Yahoo Finance, Massive (formerly Polygon.io), Cboe, FRED, and EODHD options
 provider implementations.
 
-Maintained by [Nathan Peet](https://github.com/nathanpt). Nathan uses fin3 to
-download, normalize, and prepare market data for analysis in his automated
-portfolio workflow. This describes data preparation and analysis, not live trade
-execution or investment performance; no external adoption is claimed.
+Maintained by [Nathan Peet](https://github.com/nathanpt). fin3 is a
+data-preparation library, not a live trading or investment-performance system.
 
 ## Implemented functionality
 
@@ -37,9 +41,9 @@ remain subject to each source.
 
 ### Provider status
 
-All seven providers below are registered in the public implementation.
-Live-verification notes refer to historical public PR evidence, not a fresh
-live-API test of every provider on each checkout.
+The providers below are implemented and registered. Verification notes link to
+recorded live checks where available; data availability, licensing, entitlements,
+and rate limits remain subject to each source.
 
 | Provider key | Implemented scope | Verification and limitations |
 |---|---|---|
@@ -49,7 +53,7 @@ live-API test of every provider on each checkout.
 | `massive` | Massive/Polygon REST aggregates; US-equity-focused configuration, native 4h bars, cursor pagination, raw prices by default | [PR #4](https://github.com/nathanpt/fin3/pull/4) added the implementation; [PR #5](https://github.com/nathanpt/fin3/pull/5) records live daily/minute data, pagination, and rate-limit handling. Requires an API key; history and access depend on plan. Lifecycle bounds can reflect the plan's history boundary rather than the true listing date. |
 | `cboe` | Daily close levels (`AssetType.INDEX_US`, `Resolution.ONE_DAY`) for `VIX` and `VIX3M` from Cboe full-history CSVs, aligned to the NYSE (`XNYS`) calendar | Free, keyless stdlib HTTP source; observed closes fill all four OHLC fields with `volume=0.0`. Personal, non-commercial research use under Cboe website terms; do not redistribute. |
 | `fred` | Daily annualized percent rates (`AssetType.INDEX_US`, `Resolution.ONE_DAY`) for `DTB3` and `SOFR` from FRED `fredgraph.csv`, aligned to `XNYS` | Free, keyless stdlib HTTP source; observed rates fill all four OHLC fields with `volume=0.0`, preserving negative rates and omitting `.` missing markers. |
-| `eodhd_options` | Historical US equity/ETF EOD option chains via `OptionsDataFetcher` (`options-eod-eodhd`, separate from OHLCV `MarketDataFetcher`) | Requires an EODHD API key for `backfill()` (reads are keyless); enforces `per_run_max_requests`. See [options-eodhd.md](mkdocs/options-eodhd.md) for schema and caveats (e.g. `multiplier` is always NaN). |
+| `eodhd_options` | Historical US equity/ETF EOD option chains via `OptionsDataFetcher` (`options-eod-eodhd`, separate from OHLCV `MarketDataFetcher`) | Requires an EODHD API key for `backfill()` (reads are keyless); enforces `per_run_max_requests`. See [options-eodhd.md](https://nathanpt.github.io/fin3/options-eodhd/) for schema and caveats (e.g. `multiplier` is always NaN). |
 
 `max_cost` checks provider-reported estimates before fetching. Databento queries
 its cost API; keyless providers (`binance`, `yahoo`, `cboe`, `fred`) and
@@ -167,7 +171,7 @@ structlog setup (the `fin3` CLI still configures logging automatically).
 default); pass `monitor=True` to `MarketDataFetcher(..., monitor=True)` or
 `get_data(..., monitor=True)` to enable live panels and summary output.
 
-See the [usage guide](mkdocs/USAGE.md) for storage configuration, logging,
+See the [usage guide](https://nathanpt.github.io/fin3/USAGE/) for storage configuration, logging,
 monitoring, and all supported providers.
 
 `get_data()` checks existing coverage, fetches missing ranges, validates raw data,
@@ -188,59 +192,56 @@ installed does not break construction; it fails only if a fetch needs it.
 ## Standalone tools
 
 The installed `fin3` command drives the declarative manifest workflow
-(`fin3 ensure`, `fin3 sync`, and read-only `fin3 status`; see `mkdocs/USAGE.md`).
+(`fin3 ensure`, `fin3 sync`, and read-only `fin3 status`; see the
+[usage guide](https://nathanpt.github.io/fin3/USAGE/)).
 The scripts below remain standalone: run them from the checkout with
 `uv run python scripts/<name>.py --help` before using them.
 Some commands download paid data or modify storage; review their options first.
 
 | Script | Purpose |
 |---|---|
-| [download_symbols.py](scripts/download_symbols.py) | Download data for multiple symbols with cost estimation |
-| [audit_library.py](scripts/audit_library.py) | Integrity checks and HTML dashboard |
-| [inspect_library.py](scripts/inspect_library.py) | Per-symbol library overview and HTML reports |
-| [defragment_library.py](scripts/defragment_library.py) | Compact ArcticDB segments, with dry-run support |
-| [normalize_databento.py](scripts/normalize_databento.py) | Convert raw Databento parquet to canonical schema |
-| [fix_meta_rename.py](scripts/fix_meta_rename.py) | Handle the FB-to-META symbol rename gap |
+| [download_symbols.py](https://github.com/nathanpt/fin3/blob/main/scripts/download_symbols.py) | Download data for multiple symbols with cost estimation |
+| [audit_library.py](https://github.com/nathanpt/fin3/blob/main/scripts/audit_library.py) | Integrity checks and HTML dashboard |
+| [inspect_library.py](https://github.com/nathanpt/fin3/blob/main/scripts/inspect_library.py) | Per-symbol library overview and HTML reports |
+| [defragment_library.py](https://github.com/nathanpt/fin3/blob/main/scripts/defragment_library.py) | Compact ArcticDB segments, with dry-run support |
+| [normalize_databento.py](https://github.com/nathanpt/fin3/blob/main/scripts/normalize_databento.py) | Convert raw Databento parquet to canonical schema |
+| [fix_meta_rename.py](https://github.com/nathanpt/fin3/blob/main/scripts/fix_meta_rename.py) | Handle the FB-to-META symbol rename gap |
 
-## Unfinished / planned
+## Planned
 
 - High-level `DataManager` retrieval, alignment, and multi-format output API.
-- Additional providers such as ThetaData; no ThetaData provider is in the public tree.
-
-Binance, Yahoo, and Massive are implemented, not future provider stubs. The older
-[Massive implementation plan](PLAN.md) is historical context, not current status.
-The internal `docs/ROADMAP.md` referenced in repository conventions is not included
-in the public checkout; this README summarizes public implemented/planned status.
+- Additional providers (for example ThetaData) beyond the seven currently implemented.
 
 ## Documentation and development
 
-- [Usage guide](mkdocs/USAGE.md): installation, configuration, fetching,
-  concurrency, logging, monitoring, exceptions, and adding providers.
-- [Options EOD chains](mkdocs/options-eodhd.md): EODHD historical option chains
-  via `OptionsDataFetcher`.
-- [Provider comparison](mkdocs/dataset-comparison.md).
-- [API reference source](mkdocs/api/index.md).
-- [Resource monitoring notes](mkdocs/resource-monitoring-notes.md).
-- [Repository guidelines](AGENTS.md).
-- End-to-end verification: before claiming CLI, planner, or retrieval changes are
-  done, run `uv run python scripts/verify.py all`. Per-feature commands and known
-  traps: `.omp/skills/verify-fin3/references/features/`.
+- [Usage guide](https://nathanpt.github.io/fin3/USAGE/): installation,
+  configuration, fetching, concurrency, logging, monitoring, exceptions, and
+  adding providers.
+- [Options EOD chains](https://nathanpt.github.io/fin3/options-eodhd/): EODHD
+  historical option chains via `OptionsDataFetcher`.
+- [Provider comparison](https://nathanpt.github.io/fin3/dataset-comparison/).
+- [API reference](https://nathanpt.github.io/fin3/api/).
+- [Resource monitoring notes](https://nathanpt.github.io/fin3/resource-monitoring-notes/).
+- [Source code and issue tracker](https://github.com/nathanpt/fin3).
 
 ```bash
 uv sync --all-extras
 uv run pytest tests/ -m "not integration"
 uv run ruff check .
 uv run mypy fin3/
+uv run python scripts/verify.py all
 ```
 
-Live integration tests require explicit opt-in and relevant keys/infrastructure.
-Mocked tests alone do not establish live provider compatibility; see the live-test
-requirements in `AGENTS.md`. Do not point validation runs at production stores.
+`scripts/verify.py all` runs the offline end-to-end checks for the CLI,
+manifest planning, and idempotent covered-range reads. Live integration tests
+require explicit opt-in (`-m integration`) and relevant API keys or
+infrastructure; mocked tests alone do not establish live provider compatibility.
+Do not point validation runs at production stores.
 
 ## License
 
 Copyright 2026 Nathan Peet.
 
-Licensed under the [Apache License, Version 2.0](LICENSE). The license covers this
-repository's code; it does not grant rights to redistribute third-party market data
-or replace provider agreements.
+Licensed under the [Apache License, Version 2.0](https://github.com/nathanpt/fin3/blob/main/LICENSE).
+The license covers this repository's code; it does not grant rights to
+redistribute third-party market data or replace provider agreements.

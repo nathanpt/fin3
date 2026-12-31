@@ -1,7 +1,8 @@
 # fin3
 
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-0.6.0-blue)](https://github.com/nathanpt/fin3)
+[![PyPI version](https://img.shields.io/pypi/v/fin3.svg)](https://pypi.org/project/fin3/)
+[![Python versions](https://img.shields.io/pypi/pyversions/fin3.svg)](https://pypi.org/project/fin3/)
+[![CI](https://github.com/nathanpt/fin3/actions/workflows/test.yml/badge.svg)](https://github.com/nathanpt/fin3/actions/workflows/test.yml)
 [![Docs](https://github.com/nathanpt/fin3/actions/workflows/docs.yml/badge.svg)](https://github.com/nathanpt/fin3/actions/workflows/docs.yml)
 
 **Declarative financial time-series data** — fetch, store, validate, and retrieve
@@ -200,9 +201,9 @@ pluggable data providers.
 
     ---
 
-    Provider comparison (Databento, Massive, Yahoo, Binance) plus the
-    Databento dataset cost analysis: XNAS.ITCH vs ARCX.PILLAR vs XNAS.BASIC
-    vs EQUS.SUMMARY.
+    Provider comparison across Databento, Massive, Yahoo Finance, Binance,
+    Cboe, FRED, and EODHD options, plus the Databento dataset cost analysis:
+    XNAS.ITCH vs ARCX.PILLAR vs XNAS.BASIC vs EQUS.SUMMARY.
 
     [:octicons-arrow-right-24: Open](dataset-comparison.md)
 

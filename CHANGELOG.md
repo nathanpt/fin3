@@ -7,8 +7,7 @@ bumps for new features; dates are UTC.
 
 ### Added
 
-- **Pluggable storage backends with local Parquet and pure in-memory defaults
-  (ADR 0012)**:
+- **Pluggable storage backends with local Parquet and pure in-memory defaults**:
   - Added `StorageBackend` (`Protocol`) and `create_storage(config)` router in
     `fin3.storage.base` (re-exported from `fin3` and `fin3.storage`).
   - Added `ParquetStorage` (`parquet://<path>` and
@@ -31,6 +30,16 @@ bumps for new features; dates are UTC.
   (`lmdb://`) should install `pip install "fin3[arcticdb]"` (or `fin3[all]`);
   attempting to use ArcticDB storage without the extra raises an actionable
   `ConfigurationError`.
+
+### Fixed
+
+- **PyPI and repository presentation**: README and MkDocs links now use absolute
+  URLs so the PyPI project page renders correctly, stale internal-doc and agent
+  references were removed from public docs, and provider/monitoring docs were
+  updated to match current behavior.
+- **Public tree hygiene**: removed agent-only `.omp/` files and the private
+  Gitea mirror workflow from the published tree; `.github/workflows` actions are
+  pinned to commit SHAs with consistent setup across test, docs, and release.
 
 ## 0.6.0 — 2026-12-28
 

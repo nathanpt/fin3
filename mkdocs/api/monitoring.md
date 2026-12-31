@@ -1,7 +1,7 @@
 # Monitoring
 
-Resource tracking and live display utilities. Automatically enabled during
-`get_data()` calls.
+Resource tracking and live display utilities. Opt-in via `monitor=True` on
+`MarketDataFetcher(...)` or `get_data(...)`; disabled by default.
 
 ::: fin3.monitoring.ResourceTracker
 ::: fin3.monitoring.ResourceReport
