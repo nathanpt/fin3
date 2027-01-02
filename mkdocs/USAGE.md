@@ -748,6 +748,38 @@ except Fin3Error as e:
     print(f"Something else went wrong: {e}")
 ```
 
+## Library Ingest Manifests and Quarantine Ledger
+
+Production libraries expose bitemporal library-level metadata under reserved
+`fin3-metadata` keys (data-library `list_symbols()` is unchanged):
+
+```python
+from fin3 import read_library_manifest, read_quarantine_ledger, scan_library_dq
+
+manifest = read_library_manifest(storage, "equities-1d-databento")  # None if unmigrated
+ledger = read_quarantine_ledger(storage, library=None, active_only=False)
+scan = scan_library_dq(storage, "equities-1d-databento", mode="historical")
+```
+
+- `IngestManifest` (`schema_version: 1`) records `provider`, `venue`,
+  `price_basis`, `knowledge_time_utc`, `last_success_utc`,
+  `vendor_snapshot_date`, `coverage_start`/`coverage_end`, `symbol_count`,
+  `total_row_count`, `adjustment_policy_note`, `restatement_detected`,
+  `previous_manifest_digest`, and canonical `manifest_digest`. Manifests
+  advance after verified writes; read-only lookups validate digest/schema and
+  raise `IngestManifestError` on corruption.
+- `read_library_manifest()` is also available as
+  `storage.read_library_manifest(library)`.
+- `QuarantineRecord` (`schema_version: 1`) records closed anomaly classes,
+  severity, window, disposition, re-admission rule, and resolution links.
+  `read_quarantine_ledger()` validates `ledger_digest` and returns a typed
+  `QuarantineLedgerError` on corruption; `active_only` filters returned records
+  without changing the digest.
+- `scan_library_dq()` is strictly read-only and reports candidate records plus
+  a canonical digest. High-severity ingest findings block publication and are
+  appended to the ledger; `freshness_drift_summary()` reports freshness and
+  manifest row/symbol drift.
+
 ## Adding a New Provider
 
 1. Create a class inheriting from `DataProvider`:

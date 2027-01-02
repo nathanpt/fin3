@@ -1,7 +1,12 @@
 """Storage backends, locking, and defragmentation utilities."""
 
 from fin3.storage.arctic import ArcticStorage
-from fin3.storage.base import StorageBackend, create_storage
+from fin3.storage.base import (
+    StorageBackend,
+    StorageMetadata,
+    StorageSnapshot,
+    create_storage,
+)
 from fin3.storage.defrag import (
     DefragReport,
     SymbolDefragResult,
@@ -19,6 +24,8 @@ __all__ = [
     "MemoryStorage",
     "ParquetStorage",
     "StorageBackend",
+    "StorageMetadata",
+    "StorageSnapshot",
     "SymbolDefragResult",
     "SymbolLock",
     "create_storage",

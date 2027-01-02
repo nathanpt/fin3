@@ -11,7 +11,14 @@ import pandas as pd
 import structlog
 
 from fin3.config.settings import LockConfig
-from fin3.storage.base import apply_range_update, select_columns, slice_date_range
+from fin3.exceptions import SnapshotVersionChangedError
+from fin3.storage.base import (
+    StorageMetadata,
+    StorageSnapshot,
+    apply_range_update,
+    select_columns,
+    slice_date_range,
+)
 from fin3.storage.locking import SymbolLock
 
 logger = structlog.get_logger(__name__)
@@ -27,6 +34,7 @@ class MemoryStorage:
 
     def __init__(self, lock: LockConfig | None = None) -> None:
         self._libraries: dict[str, dict[str, tuple[pd.DataFrame, object]]] = {}
+        self._versions: dict[tuple[str, str], int] = {}
         if lock is not None and lock.enabled:
             self._lock: SymbolLock | None = SymbolLock(
                 lock_dir=lock.lock_dir,
@@ -58,16 +66,65 @@ class MemoryStorage:
         columns: list[str] | None = None,
     ) -> tuple[pd.DataFrame, object] | None:
         """Read data and metadata for *symbol*; returns None if absent."""
+        snapshot = self.read_snapshot(
+            library, symbol, date_range=date_range, columns=columns
+        )
+        if snapshot is None:
+            return None
+        return (snapshot.data, snapshot.metadata)
+
+    def read_metadata(
+        self,
+        library: str,
+        symbol: str,
+        *,
+        version: int | None = None,
+    ) -> StorageMetadata | None:
+        """Read metadata and version for *symbol* without copying its data."""
         lib = self._libraries.get(library)
         if lib is None:
             return None
         entry = lib.get(symbol)
         if entry is None:
             return None
-        df, meta = entry
+        current = self._versions.get((library, symbol), 0)
+        if version is not None and version != current:
+            raise SnapshotVersionChangedError(
+                f"stored snapshot {library}/{symbol} is at version {current}, "
+                f"not pinned version {version}",
+                expected_version=version,
+                actual_version=current,
+            )
+        return StorageMetadata(metadata=copy.deepcopy(entry[1]), version=current)
+
+    def read_snapshot(
+        self,
+        library: str,
+        symbol: str,
+        date_range: tuple[datetime | None, datetime | None] | None = None,
+        columns: list[str] | None = None,
+        *,
+        version: int | None = None,
+    ) -> StorageSnapshot | None:
+        """Read data, metadata, and version from one in-memory snapshot."""
+        meta = self.read_metadata(library, symbol, version=version)
+        if meta is None:
+            return None
+        lib = self._libraries[library]
+        df, _ = lib[symbol]
         result = select_columns(df, columns, library=library, symbol=symbol)
         result = slice_date_range(result, date_range, library=library, symbol=symbol)
-        return (result.copy(deep=True), copy.deepcopy(meta))
+        return StorageSnapshot(
+            data=result.copy(deep=True),
+            metadata=meta.metadata,
+            version=meta.version,
+        )
+
+    def read_library_manifest(self, library: str) -> Any:
+        """Read a library's bitemporal ingest manifest strictly read-only."""
+        from fin3.ingest_manifest import read_library_manifest
+
+        return read_library_manifest(self, library)
 
     def read(
         self,
@@ -94,6 +151,8 @@ class MemoryStorage:
         """Write (create or replace) *data* and *metadata* for *symbol*."""
         lib = self._libraries.setdefault(library, {})
         lib[symbol] = (data.copy(deep=True), copy.deepcopy(metadata))
+        key = (library, symbol)
+        self._versions[key] = self._versions.get(key, -1) + 1
         logger.info("storage.write", library=library, symbol=symbol, rows=len(data))
 
     def update(
@@ -112,6 +171,8 @@ class MemoryStorage:
             existing_df, data, date_range, library=library, symbol=symbol
         )
         lib[symbol] = (merged.copy(deep=True), copy.deepcopy(metadata))
+        key = (library, symbol)
+        self._versions[key] = self._versions.get(key, -1) + 1
         logger.info("storage.update", library=library, symbol=symbol, rows=len(data))
 
     def delete_symbol(self, library: str, symbol: str) -> None:
@@ -120,6 +181,9 @@ class MemoryStorage:
             lib = self._libraries.get(library)
             if lib is not None:
                 lib.pop(symbol, None)
+            # Keep the version counter monotonic across delete/recreate so a
+            # reader pinned to the deleted snapshot cannot observe a reused
+            # version number.
             logger.info("storage.delete", library=library, symbol=symbol)
 
     def list_symbols(self, library: str) -> list[str]:

@@ -1279,6 +1279,15 @@ class EodhdOptionsProvider(ChainProvider):
         source observation bounds — never IPO/listing/delisting dates — and
         must not be fed to ``MetadataStore.bootstrap_metadata``.
         """
+        bounds, _ = self.get_instrument_bounds_with_usage(
+            contract, max_requests=max_requests
+        )
+        return bounds
+
+    def get_instrument_bounds_with_usage(
+        self, contract: str, *, max_requests: int | None = None
+    ) -> tuple[dict[str, date | None], int]:
+        """Return bounds plus the exact number of HTTP requests used."""
         if not isinstance(contract, str):
             raise ValueError("contract must be a string")
         normalized = contract.strip().upper()
@@ -1299,8 +1308,11 @@ class EodhdOptionsProvider(ChainProvider):
             components = parse_eod_id(row["id"])
             bounds.append(components.as_of)
         if not bounds:
-            return {"first_observation": None, "last_observation": None}
-        return {"first_observation": min(bounds), "last_observation": max(bounds)}
+            return {"first_observation": None, "last_observation": None}, budget.used
+        return {
+            "first_observation": min(bounds),
+            "last_observation": max(bounds),
+        }, budget.used
 
 
 def _reject_constant(name: str) -> float:

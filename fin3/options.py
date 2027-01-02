@@ -13,8 +13,8 @@ in ``fin3-metadata``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from datetime import date, datetime, timedelta
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 
 import exchange_calendars
@@ -23,30 +23,54 @@ import structlog
 
 from fin3.config.settings import ClientConfig, EodhdOptionsConfig
 from fin3.exceptions import (
+    ChainHistoryError,
+    ChainHistoryReason,
     ConfigurationError,
+    DQQuarantineError,
     DataValidationError,
     ProviderError,
+    RequestLimitExceededError,
+    SchemaValidationError,
+    SnapshotVersionChangedError,
     StorageError,
 )
+from fin3.ingest_manifest import LIBRARY_INGEST_DEFAULTS, update_library_manifest
+from fin3.quarantine import check_ingest_dq
 from fin3.options_schemas import (
     CHAIN_CONVENTIONS,
     CHAIN_REPORT_ATTR,
     OPTIONS_EOD_LIBRARY,
+    REASON_CORRUPT_STATE,
+    REASON_DATE_NOT_INGESTED,
     REASON_EXPIRY_BEFORE_AS_OF,
     REASON_EXPIRY_BEFORE_WINDOW,
+    REASON_INCOMPLETE_EXTRACTION,
     REASON_NO_CONTRACTS,
     REASON_NO_ROWS,
     REASON_NO_ROWS_FOR_EXPIRY,
     REASON_OUTSIDE_COVERAGE,
-    REASON_DATE_NOT_INGESTED,
     REASON_ROOT_NOT_INGESTED,
+    REASON_SNAPSHOT_VERSION_CHANGED,
     REASON_UNKNOWN_UNDERLYING,
     ChainCoverageManifest,
+    ChainCoverageManifestV2,
     ChainDateCoverage,
     ChainFetchReport,
     ChainResult,
+    ConventionKey,
+    ConventionProvenance,
+    OptionsDepthProbeReport,
+    OptionsDepthProbeSample,
+    OptionsLibraryManifest,
+    OptionsProviderName,
+    OptionsRootLibrarySummary,
     decode_stored_chain_frame,
+    default_conventions_provenance,
     empty_chain_frame,
+    options_library_for_provider,
+    options_manifest_digest,
+    parse_osi_contract,
+    project_chain_columns,
 )
 from fin3.providers.base import ChainProvider
 from fin3.providers.eodhd_options import EodhdOptionsProvider
@@ -64,6 +88,7 @@ _PRECISE_REASONS = frozenset(
 )
 
 PROVIDER_NAME: Literal["eodhd_options"] = "eodhd_options"
+ChainManifest = ChainCoverageManifest | ChainCoverageManifestV2
 
 
 def _classify_session(day: date) -> bool:
@@ -81,31 +106,142 @@ def _classify_session(day: date) -> bool:
         ) from exc
 
 
-def _parse_manifest_metadata(metadata: object) -> ChainCoverageManifest:
-    """Parse and strictly validate stored manifest metadata."""
+def _parse_manifest_metadata(
+    metadata: object, *, require_complete: bool = True
+) -> ChainManifest:
+    """Parse and strictly validate stored v1 or v2 manifest metadata."""
     if not isinstance(metadata, dict):
         raise StorageError("stored options metadata is not a mapping")
+    schema_version = metadata.get("schema_version")
     try:
-        manifest = ChainCoverageManifest.model_validate(metadata)
+        if schema_version == 1 and not isinstance(schema_version, bool):
+            v1_manifest = ChainCoverageManifest.model_validate(metadata)
+            if v1_manifest.conventions != CHAIN_CONVENTIONS:
+                raise StorageError(
+                    "stored options manifest conventions do not match the required "
+                    "exact convention set"
+                )
+            manifest: ChainManifest = v1_manifest
+        elif schema_version == 2 and not isinstance(schema_version, bool):
+            manifest = ChainCoverageManifestV2.model_validate(metadata)
+        else:
+            raise StorageError(
+                "stored options metadata is not a valid ChainCoverageManifest: "
+                "schema_version must be integer 1 or 2"
+            )
+    except StorageError:
+        raise
     except Exception as exc:
         raise StorageError(
             f"stored options metadata is not a valid ChainCoverageManifest: {exc}"
         ) from exc
-    if manifest.conventions != CHAIN_CONVENTIONS:
-        raise StorageError(
-            "stored options manifest conventions do not match the required "
-            "exact convention set"
-        )
-    for day in manifest.days:
-        if not day.extraction_complete:
-            raise StorageError(
-                f"stored coverage for {day.as_of} is not marked extraction_complete"
-            )
+    if require_complete:
+        for day in manifest.days:
+            if not day.extraction_complete:
+                raise StorageError(
+                    f"stored coverage for {day.as_of} is not marked extraction_complete"
+                )
     return manifest
 
 
+def _validate_manifest_structure(manifest: ChainManifest) -> None:
+    """Validate metadata-only manifest invariants without loading chain rows."""
+    coverage_days = [day.as_of for day in manifest.days]
+    if len(set(coverage_days)) != len(coverage_days) or coverage_days != sorted(
+        coverage_days
+    ):
+        raise StorageError("stored coverage days are not sorted and unique by as_of")
+    for day in manifest.days:
+        if day.contract_count == 0 and day.reason is None:
+            raise StorageError(f"zero-count coverage day {day.as_of} lacks a reason")
+        if day.contract_count > 0 and day.reason is not None:
+            raise StorageError(
+                f"observed coverage day {day.as_of} carries a zero-day reason"
+            )
+        if day.scope == "contracts":
+            selected = day.selected_contracts
+            if not selected or list(selected) != sorted(set(selected)):
+                raise StorageError(
+                    f"contract-scope coverage day {day.as_of} has invalid "
+                    "selected_contracts"
+                )
+        elif day.selected_contracts is not None:
+            raise StorageError(
+                f"root-scope coverage day {day.as_of} must not carry "
+                "selected_contracts"
+            )
+    observed = [day.as_of for day in manifest.days if day.contract_count > 0]
+    first = observed[0] if observed else None
+    last = observed[-1] if observed else None
+    if manifest.first_observation != first or manifest.last_observation != last:
+        raise StorageError(
+            "manifest first/last observation do not match stored coverage days"
+        )
+
+
+def _validate_history_chunk_consistency(
+    frame: pd.DataFrame,
+    manifest: ChainManifest,
+    day_by_date: dict[date, ChainDateCoverage],
+    start_day: date,
+    end_day: date,
+) -> None:
+    """Validate one chunk's rows against the metadata-only manifest view."""
+    as_of_series = frame.index.get_level_values("as_of")
+    observed_dates = sorted({ts.date() for ts in as_of_series}) if len(frame) else []
+    outside = [day for day in observed_dates if day < start_day or day > end_day]
+    if outside:
+        raise StorageError(
+            "stored chain chunk contains observation dates outside its requested "
+            f"range: {[d.isoformat() for d in outside]}"
+        )
+    missing = [day for day in observed_dates if day not in day_by_date]
+    if missing:
+        raise StorageError(
+            "observation dates missing coverage records: "
+            f"{[d.isoformat() for d in missing]}"
+        )
+    per_day = as_of_series.value_counts() if len(frame) else pd.Series(dtype=int)
+    for day in manifest.days:
+        if day.as_of < start_day or day.as_of > end_day:
+            continue
+        actual = int(per_day.get(pd.Timestamp(day.as_of, tz="UTC"), 0))
+        if actual != day.contract_count:
+            raise StorageError(
+                f"coverage contract_count for {day.as_of} is "
+                f"{day.contract_count}, stored data holds {actual}"
+            )
+
+
+_CHUNK_KEYS: dict[str, Callable[[date], tuple[int, ...]]] = {
+    "day": lambda day: (day.year, day.month, day.day),
+    "week": lambda day: (day.isocalendar().year, day.isocalendar().week),
+    "month": lambda day: (day.year, day.month),
+    "quarter": lambda day: (day.year, (day.month - 1) // 3),
+}
+
+
+def _group_sessions(sessions: list[date], chunk: str) -> list[list[date]]:
+    key_fn = _CHUNK_KEYS[chunk]
+    groups: dict[tuple[int, ...], list[date]] = {}
+    for session in sessions:
+        groups.setdefault(key_fn(session), []).append(session)
+    return list(groups.values())
+
+
+def _xnys_sessions(start: date, end: date) -> list[date]:
+    calendar = exchange_calendars.get_calendar("XNYS")
+    try:
+        stamps = calendar.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
+    except ValueError as exc:
+        raise ProviderError(
+            "XNYS session proxy cannot classify the history window"
+        ) from exc
+    return [stamp.date() for stamp in stamps]
+
+
 def _validate_manifest_consistency(
-    frame: pd.DataFrame, manifest: ChainCoverageManifest
+    frame: pd.DataFrame, manifest: ChainManifest
 ) -> None:
     """Check stored manifest/frame agreement; corrupt state raises StorageError."""
     as_of_series = frame.index.get_level_values("as_of")
@@ -163,13 +299,260 @@ def _validate_manifest_consistency(
         )
 
 
+class _OptionChainStream:
+    """Single-version, range-chunked iterator of observed per-day chains."""
+
+    def __init__(
+        self,
+        *,
+        storage: StorageBackend,
+        library: str,
+        root: str,
+        chunk_groups: list[list[date]],
+        manifest: ChainManifest,
+        day_by_date: dict[date, ChainDateCoverage],
+        version: int,
+        read_columns: tuple[str, ...] | None,
+        validation_columns: tuple[str, ...],
+    ) -> None:
+        self._storage = storage
+        self._library = library
+        self._root = root
+        self._chunk_groups = chunk_groups
+        self._manifest = manifest
+        self._day_by_date = day_by_date
+        self._version = version
+        self._read_columns = read_columns
+        self._validation_columns = validation_columns
+        self._expected_metadata = manifest.model_dump(mode="json")
+
+    def _snapshot_error(
+        self, message: str, *, reason: ChainHistoryReason
+    ) -> ChainHistoryError:
+        return ChainHistoryError(
+            message,
+            status="error",
+            reason=reason,
+            manifest=self._manifest,
+        )
+
+    def __iter__(self) -> Iterator[ChainResult]:
+        for group in self._chunk_groups:
+            start_day = group[0]
+            end_day = group[-1]
+            chunk_start = datetime.combine(
+                start_day, time.min, tzinfo=timezone.utc
+            )
+            chunk_end = datetime.combine(end_day, time.max, tzinfo=timezone.utc)
+            try:
+                snapshot = self._storage.read_snapshot(
+                    self._library,
+                    self._root,
+                    date_range=(chunk_start, chunk_end),
+                    columns=(
+                        list(self._read_columns)
+                        if self._read_columns is not None
+                        else None
+                    ),
+                    version=self._version,
+                )
+            except SnapshotVersionChangedError as exc:
+                raise self._snapshot_error(
+                    f"stored snapshot for root {self._root} changed while "
+                    f"streaming chunk {start_day.isoformat()}..{end_day.isoformat()}: "
+                    f"{exc}",
+                    reason=REASON_SNAPSHOT_VERSION_CHANGED,
+                ) from exc
+            except StorageError as exc:
+                raise self._snapshot_error(
+                    f"failed to read stored chain chunk for root {self._root} "
+                    f"over {start_day.isoformat()}..{end_day.isoformat()}: {exc}",
+                    reason=REASON_CORRUPT_STATE,
+                ) from exc
+            if snapshot is None:
+                raise self._snapshot_error(
+                    f"stored snapshot for root {self._root} disappeared while "
+                    f"streaming chunk {start_day.isoformat()}..{end_day.isoformat()}",
+                    reason=REASON_SNAPSHOT_VERSION_CHANGED,
+                )
+            if snapshot.version != self._version:
+                raise self._snapshot_error(
+                    f"stored snapshot for root {self._root} changed from version "
+                    f"{self._version} to {snapshot.version} while streaming",
+                    reason=REASON_SNAPSHOT_VERSION_CHANGED,
+                )
+            if snapshot.metadata != self._expected_metadata:
+                try:
+                    chunk_manifest = _parse_manifest_metadata(
+                        snapshot.metadata, require_complete=False
+                    )
+                except StorageError as exc:
+                    raise self._snapshot_error(
+                        f"stored manifest for root {self._root} became corrupt "
+                        f"while streaming: {exc}",
+                        reason=REASON_CORRUPT_STATE,
+                    ) from exc
+                if chunk_manifest != self._manifest:
+                    raise self._snapshot_error(
+                        f"stored manifest for root {self._root} changed while "
+                        "streaming",
+                        reason=REASON_SNAPSHOT_VERSION_CHANGED,
+                    )
+            try:
+                frame = decode_stored_chain_frame(
+                    snapshot.data, self._validation_columns
+                )
+                validate_chain_frame(frame, columns=self._validation_columns)
+                _validate_history_chunk_consistency(
+                    frame,
+                    self._manifest,
+                    self._day_by_date,
+                    start_day,
+                    end_day,
+                )
+            except SchemaValidationError as exc:
+                raise self._snapshot_error(
+                    f"stored chain chunk for root {self._root} over "
+                    f"{start_day.isoformat()}..{end_day.isoformat()} is corrupt: "
+                    f"{exc}",
+                    reason=REASON_CORRUPT_STATE,
+                ) from exc
+            except StorageError as exc:
+                raise self._snapshot_error(
+                    f"stored chain chunk for root {self._root} over "
+                    f"{start_day.isoformat()}..{end_day.isoformat()} disagrees "
+                    f"with its manifest: {exc}",
+                    reason=REASON_CORRUPT_STATE,
+                ) from exc
+
+            as_of_level = frame.index.get_level_values("as_of")
+            for session in group:
+                day_ts = pd.Timestamp(session, tz="UTC")
+                day_frame = frame.loc[as_of_level == day_ts].copy()
+                if day_frame.empty:
+                    raise self._snapshot_error(
+                        f"stored chain chunk for root {self._root} lacks rows for "
+                        f"requested session {session.isoformat()}",
+                        reason=REASON_CORRUPT_STATE,
+                    )
+                yield ChainResult(
+                    data=day_frame,
+                    manifest=self._manifest,
+                    status="observed",
+                    reason=None,
+                )
+
+
+def _read_options_library_manifest(
+    storage: StorageBackend,
+    library: str,
+    provider_name: OptionsProviderName,
+) -> OptionsLibraryManifest:
+    """Build a read-only multi-root summary from stored metadata only."""
+    summaries: list[OptionsRootLibrarySummary] = []
+    for symbol in sorted(storage.list_symbols(library)):
+        metadata_entry = storage.read_metadata(library, symbol)
+        if metadata_entry is None:
+            raise StorageError(
+                f"options root {symbol!r} disappeared while reading library manifest"
+            )
+        try:
+            manifest = _parse_manifest_metadata(
+                metadata_entry.metadata, require_complete=False
+            )
+        except StorageError as exc:
+            raise StorageError(
+                f"stored options metadata for root {symbol!r} is corrupt: {exc}"
+            ) from exc
+        if manifest.root != symbol:
+            raise StorageError(
+                f"stored options manifest root {manifest.root!r} does not match "
+                f"symbol {symbol!r}"
+            )
+        if manifest.provider != provider_name:
+            raise StorageError(
+                f"stored options manifest provider {manifest.provider!r} does not "
+                f"match library provider {provider_name!r}"
+            )
+        observed_days = {
+            day.as_of for day in manifest.days if day.contract_count > 0
+        }
+        if (
+            manifest.first_observation is not None
+            and manifest.last_observation is not None
+        ):
+            sessions = _xnys_sessions(
+                manifest.first_observation, manifest.last_observation
+            )
+            missing_xnys = sum(1 for session in sessions if session not in observed_days)
+        else:
+            missing_xnys = 0
+        incomplete = sum(
+            1 for day in manifest.days if not day.extraction_complete
+        )
+        summaries.append(
+            OptionsRootLibrarySummary(
+                root=symbol,
+                first_observation=manifest.first_observation,
+                last_observation=manifest.last_observation,
+                observed_sessions=len(observed_days),
+                missing_xnys_sessions=missing_xnys,
+                incomplete_sessions=incomplete,
+                root_manifest_digest=options_manifest_digest(manifest),
+            )
+        )
+    return OptionsLibraryManifest(
+        schema_version=1,
+        library=library,
+        provider=provider_name,
+        roots=tuple(summaries),
+    )
+
+
+def read_options_library_manifest(
+    storage: StorageBackend,
+    *,
+    library: str = OPTIONS_EOD_LIBRARY,
+    provider: OptionsProviderName | None = None,
+) -> OptionsLibraryManifest:
+    """Read one options library's multi-root manifest; strictly read-only."""
+    reverse: dict[str, OptionsProviderName] = {
+        "options-eod-eodhd": "eodhd_options",
+        "options-eod-orats": "orats_eod",
+    }
+    if provider is None:
+        try:
+            provider_name = reverse[library]
+        except KeyError as exc:
+            raise ValueError(
+                f"unknown options library {library!r}; expected one of "
+                f"{sorted(reverse)}"
+            ) from exc
+    else:
+        try:
+            expected_library = options_library_for_provider(provider)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        if expected_library != library:
+            raise ValueError(
+                f"provider {provider!r} maps to library {expected_library!r}, "
+                f"not {library!r}"
+            )
+        provider_name = provider
+    return _read_options_library_manifest(storage, library, provider_name)
+
+
 class OptionsDataFetcher:
     """Root-snapshot publisher and read-only accessor for options EOD chains."""
 
     def __init__(
-        self, config: ClientConfig, *, storage: StorageBackend | None = None
+        self,
+        config: ClientConfig,
+        *,
+        storage: StorageBackend | None = None,
+        provider: OptionsProviderName = "eodhd_options",
     ) -> None:
-        """Store config and storage; no provider, bucket, or metadata work.
+        """Store config, provider identity, and storage; no I/O work.
 
         Parameters
         ----------
@@ -179,8 +562,20 @@ class OptionsDataFetcher:
         storage : StorageBackend or None
             Storage override; default builds via
             :func:`fin3.storage.create_storage`.
+        provider : OptionsProviderName
+            Closed options-provider registry key; selects the provider-named
+            library (``eodhd_options`` -> ``options-eod-eodhd``,
+            ``orats_eod`` -> ``options-eod-orats``). Read-only paths are
+            provider-free; unimplemented providers fail on ``backfill``.
         """
         self._config = config
+        if not isinstance(provider, str):
+            raise ConfigurationError("options provider must be a string")
+        try:
+            self._library = options_library_for_provider(provider)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        self._provider_name: OptionsProviderName = provider
         self._storage: StorageBackend = (
             storage if storage is not None else create_storage(config)
         )
@@ -199,6 +594,11 @@ class OptionsDataFetcher:
         """
         if self._provider is not None:
             return self._provider
+        if self._provider_name != PROVIDER_NAME:
+            raise ConfigurationError(
+                f"options provider {self._provider_name!r} is not implemented "
+                "for backfill; read-only paths remain available"
+            )
         raw_key = self._config.eodhd_api_key
         if raw_key is not None and not raw_key.get_secret_value().strip():
             # Blank raw values are harmless for reads; when ingestion
@@ -264,7 +664,11 @@ class OptionsDataFetcher:
         *,
         contracts: Sequence[str] | None = None,
         max_requests: int | None = None,
-    ) -> ChainCoverageManifest:
+        manifest_version: Literal[1, 2] | None = None,
+        conventions_provenance: Mapping[ConventionKey, ConventionProvenance] | None = None,
+        occ_adjustments_in_window: tuple[str, ...] | None = None,
+        underlying_snapshot_price: float | None = None,
+    ) -> ChainManifest:
         """Extract, merge, and publish one root snapshot version.
 
         Holds the per-symbol lock through extraction, old-state read,
@@ -273,6 +677,8 @@ class OptionsDataFetcher:
         """
         symbol = self._normalize_root(root)
         self._validate_dates(start, end)
+        if isinstance(manifest_version, bool) or manifest_version not in (None, 1, 2):
+            raise ValueError("manifest_version must be 1, 2, or None")
         if contracts is not None:
             if isinstance(contracts, str) or not isinstance(contracts, Sequence):
                 raise ValueError("contracts must be a sequence of strings or None")
@@ -281,7 +687,7 @@ class OptionsDataFetcher:
         cap = self._effective_cap(max_requests)
         provider = self._resolve_provider()
 
-        with self._storage.lock_symbol(OPTIONS_EOD_LIBRARY, symbol):
+        with self._storage.lock_symbol(self._library, symbol):
             frame = provider.fetch_history(
                 symbol,
                 start,
@@ -294,17 +700,41 @@ class OptionsDataFetcher:
             merged_frame, merged_days = self._merge(
                 existing, frame, report, start, end
             )
+            dq_high = check_ingest_dq(
+                self._storage,
+                merged_frame,
+                library=self._library,
+                symbol=symbol,
+            )
             validate_chain_frame(merged_frame)
+            if dq_high:
+                raise DQQuarantineError(
+                    f"ingest DQ blocked publication for {self._library}/{symbol}: "
+                    + ", ".join(record.record_id for record in dq_high),
+                    records=dq_high,
+                )
             manifest = self._build_manifest(
-                symbol, merged_frame, merged_days, report
+                symbol,
+                merged_frame,
+                merged_days,
+                report,
+                existing_manifest=existing[1] if existing is not None else None,
+                manifest_version=manifest_version,
+                conventions_provenance=conventions_provenance,
+                occ_adjustments_in_window=occ_adjustments_in_window,
+                underlying_snapshot_price=underlying_snapshot_price,
             )
             _validate_manifest_consistency(merged_frame, manifest)
             self._storage.write(
-                OPTIONS_EOD_LIBRARY,
+                self._library,
                 symbol,
                 merged_frame,
                 metadata=manifest.model_dump(mode="json"),
             )
+            if self._library in LIBRARY_INGEST_DEFAULTS:
+                update_library_manifest(
+                    self._storage, self._library, event_start=start
+                )
         logger.info(
             "options.backfilled",
             root=symbol,
@@ -378,9 +808,9 @@ class OptionsDataFetcher:
 
     def _read_stored_state(
         self, symbol: str
-    ) -> tuple[pd.DataFrame, ChainCoverageManifest] | None:
+    ) -> tuple[pd.DataFrame, ChainManifest] | None:
         """Read and fully validate the existing root snapshot, or None."""
-        result = self._storage.read_with_metadata(OPTIONS_EOD_LIBRARY, symbol)
+        result = self._storage.read_with_metadata(self._library, symbol)
         if result is None:
             return None
         stored_frame, metadata = result
@@ -401,7 +831,7 @@ class OptionsDataFetcher:
 
     def _merge(
         self,
-        existing: tuple[pd.DataFrame, ChainCoverageManifest] | None,
+        existing: tuple[pd.DataFrame, ChainManifest] | None,
         new_frame: pd.DataFrame,
         report: ChainFetchReport,
         start: date,
@@ -550,15 +980,67 @@ class OptionsDataFetcher:
         merged_frame: pd.DataFrame,
         days: dict[date, ChainDateCoverage],
         report: ChainFetchReport,
-    ) -> ChainCoverageManifest:
+        *,
+        existing_manifest: ChainManifest | None = None,
+        manifest_version: Literal[1, 2] | None = None,
+        conventions_provenance: Mapping[ConventionKey, ConventionProvenance] | None = None,
+        occ_adjustments_in_window: tuple[str, ...] | None = None,
+        underlying_snapshot_price: float | None = None,
+    ) -> ChainManifest:
         observed = sorted({ts.date() for ts in merged_frame.index.get_level_values("as_of")})
+        first = observed[0] if observed else None
+        last = observed[-1] if observed else None
+        day_tuple = tuple(sorted(days.values(), key=lambda d: d.as_of))
+        use_v2 = (
+            manifest_version == 2
+            or (
+                manifest_version is None
+                and isinstance(existing_manifest, ChainCoverageManifestV2)
+            )
+        )
+        if use_v2:
+            if isinstance(existing_manifest, ChainCoverageManifestV2):
+                provider_name = existing_manifest.provider
+                default_provenance = dict(existing_manifest.conventions_provenance)
+                default_occ = existing_manifest.occ_adjustments_in_window
+                default_price = existing_manifest.underlying_snapshot_price
+            else:
+                provider_name = self._provider_name
+                default_provenance = default_conventions_provenance()
+                default_occ = None
+                default_price = None
+            return ChainCoverageManifestV2(
+                schema_version=2,
+                provider=provider_name,
+                root=symbol,
+                first_observation=first,
+                last_observation=last,
+                days=day_tuple,
+                retrieved_at=report.retrieved_at,
+                requests_used=report.requests_used,
+                conventions_provenance=dict(
+                    conventions_provenance
+                    if conventions_provenance is not None
+                    else default_provenance
+                ),
+                occ_adjustments_in_window=(
+                    occ_adjustments_in_window
+                    if occ_adjustments_in_window is not None
+                    else default_occ
+                ),
+                underlying_snapshot_price=(
+                    underlying_snapshot_price
+                    if underlying_snapshot_price is not None
+                    else default_price
+                ),
+            )
         return ChainCoverageManifest(
             schema_version=1,
             provider=PROVIDER_NAME,
             root=symbol,
-            first_observation=observed[0] if observed else None,
-            last_observation=observed[-1] if observed else None,
-            days=tuple(sorted(days.values(), key=lambda d: d.as_of)),
+            first_observation=first,
+            last_observation=last,
+            days=day_tuple,
             retrieved_at=report.retrieved_at,
             requests_used=report.requests_used,
             conventions=dict(CHAIN_CONVENTIONS),
@@ -588,7 +1070,7 @@ class OptionsDataFetcher:
                     status="no_data",
                     reason=REASON_EXPIRY_BEFORE_AS_OF,
                 )
-        result = self._storage.read_with_metadata(OPTIONS_EOD_LIBRARY, symbol)
+        result = self._storage.read_with_metadata(self._library, symbol)
         if result is None:
             return ChainResult(
                 data=empty_chain_frame(),
@@ -639,6 +1121,7 @@ class OptionsDataFetcher:
             )
         # Absent from coverage: range check spans the union of coverage and
         # observation dates (observations always carry coverage records).
+        reason: str
         if manifest.days:
             span_low = min(day.as_of for day in manifest.days)
             span_high = max(day.as_of for day in manifest.days)
@@ -655,5 +1138,323 @@ class OptionsDataFetcher:
             reason=reason,
         )
 
+    def read_library_manifest(self) -> OptionsLibraryManifest:
+        """Read a metadata-only summary of every root in this options library."""
+        return _read_options_library_manifest(
+            self._storage, self._library, self._provider_name
+        )
 
-__all__ = ["OptionsDataFetcher", "ChainResult", "ChainCoverageManifest"]
+    def probe_depth(
+        self,
+        root: str,
+        contracts: Sequence[str],
+        *,
+        max_requests: int = 10,
+        projected_requests_per_root_day: int | None = None,
+        projected_root_days: int | None = None,
+        cost_per_request: float | None = None,
+    ) -> OptionsDepthProbeReport:
+        """Run a bounded contract-sample depth probe for one root (O5).
+
+        This probe never pulls a full root-day chain. It asks the provider for
+        source observation bounds on a small caller-supplied sample of expired
+        contracts (for example a few 2020-03 and 2022 contracts), enforces the
+        hard ``max_requests`` cap across all sample calls, and reports the
+        observed date span, 2020-03/2022 availability, pre-expiry witness
+        candidates, and optional request/cost extrapolation. Live calls remain
+        owner-gated; tests use offline stubs.
+        """
+        symbol = self._normalize_root(root)
+        if isinstance(contracts, str) or not isinstance(contracts, Sequence):
+            raise ValueError("contracts must be a nonempty sequence of OSI contracts")
+        if not contracts:
+            raise ValueError("contracts must be a nonempty sequence of OSI contracts")
+        if isinstance(max_requests, bool) or not isinstance(max_requests, int) or max_requests <= 0:
+            raise ValueError("max_requests must be a positive integer")
+        for label, value in (
+            ("projected_requests_per_root_day", projected_requests_per_root_day),
+            ("projected_root_days", projected_root_days),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{label} must be a nonnegative integer or None")
+        if cost_per_request is not None:
+            if isinstance(cost_per_request, bool) or not isinstance(
+                cost_per_request, (int, float)
+            ):
+                raise ValueError("cost_per_request must be a nonnegative number or None")
+            cost_value = float(cost_per_request)
+            if not (cost_value >= 0 and cost_value == cost_value and cost_value != float("inf")):
+                raise ValueError("cost_per_request must be finite and nonnegative")
+        else:
+            cost_value = None
+
+        normalized_contracts: list[str] = []
+        for contract in contracts:
+            if not isinstance(contract, str) or not contract.strip():
+                raise ValueError("contracts must contain nonblank OSI strings")
+            normalized = contract.strip().upper()
+            parse_osi_contract(normalized)
+            normalized_contracts.append(normalized)
+        if len(set(normalized_contracts)) != len(normalized_contracts):
+            raise ValueError("contracts must not contain duplicates")
+
+        provider = self._resolve_provider()
+        usage_fn = getattr(provider, "get_instrument_bounds_with_usage", None)
+        bounds_fn = getattr(provider, "get_instrument_bounds", None)
+        if usage_fn is None and bounds_fn is None:
+            raise ProviderError(
+                f"options provider {self._provider_name!r} does not support depth probing"
+            )
+
+        requests_used = 0
+        samples: list[OptionsDepthProbeSample] = []
+        for contract in normalized_contracts:
+            remaining = max_requests - requests_used
+            if remaining <= 0:
+                raise RequestLimitExceededError(
+                    f"options depth probe for {symbol} needs more than "
+                    f"{max_requests} requests",
+                    requests_used=requests_used + 1,
+                    max_requests=max_requests,
+                )
+            if usage_fn is not None:
+                bounds, used = usage_fn(contract, max_requests=remaining)
+            elif bounds_fn is not None:
+                bounds = bounds_fn(contract, max_requests=remaining)
+                used = 2 if remaining >= 2 else 1
+            else:  # pragma: no cover - guarded above
+                raise ProviderError(
+                    f"options provider {self._provider_name!r} does not support "
+                    "depth probing"
+                )
+            if isinstance(used, bool) or not isinstance(used, int) or used < 0:
+                raise ProviderError("provider returned an invalid probe request count")
+            requests_used += used
+            if requests_used > max_requests:
+                raise RequestLimitExceededError(
+                    f"options depth probe for {symbol} exceeded its "
+                    f"{max_requests}-request cap",
+                    requests_used=requests_used,
+                    max_requests=max_requests,
+                )
+            if not isinstance(bounds, dict):
+                raise ProviderError("provider returned invalid contract bounds")
+            first = bounds.get("first_observation")
+            last = bounds.get("last_observation")
+            if isinstance(first, str):
+                first = date.fromisoformat(first)
+            if isinstance(last, str):
+                last = date.fromisoformat(last)
+            if first is not None and not isinstance(first, date):
+                raise ProviderError("first_observation must be a date or null")
+            if last is not None and not isinstance(last, date):
+                raise ProviderError("last_observation must be a date or null")
+            if first is not None and last is not None and first > last:
+                raise ProviderError("first_observation must not follow last_observation")
+            samples.append(
+                OptionsDepthProbeSample(
+                    contract=contract,
+                    first_observation=first,
+                    last_observation=last,
+                )
+            )
+
+        firsts = [s.first_observation for s in samples if s.first_observation is not None]
+        lasts = [s.last_observation for s in samples if s.last_observation is not None]
+        earliest = min(firsts) if firsts else None
+        latest = max(lasts) if lasts else None
+
+        def _overlaps(start: date, end: date) -> bool:
+            return any(
+                sample.first_observation is not None
+                and sample.last_observation is not None
+                and sample.first_observation <= end
+                and sample.last_observation >= start
+                for sample in samples
+            )
+
+        witnesses: list[str] = []
+        for sample in samples:
+            expiry = parse_osi_contract(sample.contract).expiry
+            if (
+                expiry.year in (2020, 2022)
+                and sample.first_observation is not None
+                and sample.last_observation is not None
+                and sample.first_observation < expiry
+                and sample.last_observation <= expiry
+            ):
+                witnesses.append(sample.contract)
+
+        projected_total: int | None = None
+        projected_cost: float | None = None
+        if (
+            projected_requests_per_root_day is not None
+            and projected_root_days is not None
+        ):
+            projected_total = projected_requests_per_root_day * projected_root_days
+            if cost_value is not None:
+                projected_cost = projected_total * cost_value
+
+        return OptionsDepthProbeReport(
+            schema_version=1,
+            root=symbol,
+            provider=self._provider_name,
+            samples=tuple(samples),
+            earliest_available_date=earliest,
+            latest_available_date=latest,
+            covid_2020_03_available=_overlaps(date(2020, 3, 1), date(2020, 3, 31)),
+            bear_2022_available=_overlaps(date(2022, 1, 1), date(2022, 12, 31)),
+            expired_worthless_witnesses=tuple(witnesses),
+            requests_used=requests_used,
+            max_requests=max_requests,
+            projected_requests_per_root_day=projected_requests_per_root_day,
+            projected_root_days=projected_root_days,
+            projected_total_requests=projected_total,
+            cost_per_request=cost_value,
+            projected_cost=projected_cost,
+        )
+
+    def iter_chains(
+        self,
+        root: str,
+        start: date,
+        end: date,
+        *,
+        chunk: str = "month",
+        columns: Sequence[str] | None = None,
+    ) -> Iterator[ChainResult]:
+        """Stream observed per-day chains over one consistent stored snapshot.
+
+        Reads metadata-only for preflight, pins the root's current storage
+        version, then reads and validates one bounded calendar chunk at a
+        time. Only XNYS sessions in inclusive ``[start, end]`` are yielded;
+        every requested session must be present, complete, and observed.
+        Strictly read-only: no provider resolution, locks, writes, or library
+        creation.
+        """
+        symbol = self._normalize_root(root)
+        self._validate_dates(start, end)
+        if not isinstance(chunk, str) or chunk not in _CHUNK_KEYS:
+            raise ValueError(
+                f"chunk must be one of {sorted(_CHUNK_KEYS)}, got {chunk!r}"
+            )
+        validation_columns = project_chain_columns(columns)
+        read_columns = None if columns is None else validation_columns
+        sessions = _xnys_sessions(start, end)
+
+        try:
+            metadata_entry = self._storage.read_metadata(
+                self._library, symbol
+            )
+        except StorageError as exc:
+            raise ChainHistoryError(
+                f"failed to read stored options metadata for root {symbol}: {exc}",
+                status="error",
+                reason=REASON_CORRUPT_STATE,
+                manifest=None,
+            ) from exc
+        if metadata_entry is None:
+            raise ChainHistoryError(
+                f"no observed stored chain for root {symbol}: "
+                f"fin3 status=no_data reason={REASON_ROOT_NOT_INGESTED}; "
+                "no stored manifest",
+                status="no_data",
+                reason=REASON_ROOT_NOT_INGESTED,
+                manifest=None,
+            )
+        try:
+            manifest = _parse_manifest_metadata(
+                metadata_entry.metadata, require_complete=False
+            )
+        except StorageError as exc:
+            raise ChainHistoryError(
+                f"stored options metadata for root {symbol} is corrupt: {exc}",
+                status="error",
+                reason=REASON_CORRUPT_STATE,
+                manifest=None,
+            ) from exc
+        try:
+            if manifest.root != symbol:
+                raise StorageError(
+                    f"stored options manifest root {manifest.root!r} does not "
+                    f"match requested root {symbol!r}"
+                )
+            _validate_manifest_structure(manifest)
+        except StorageError as exc:
+            raise ChainHistoryError(
+                f"stored options manifest for root {symbol} is corrupt: {exc}",
+                status="error",
+                reason=REASON_CORRUPT_STATE,
+                manifest=manifest,
+            ) from exc
+
+        day_by_date = {day.as_of: day for day in manifest.days}
+        span_low = min(day_by_date) if day_by_date else None
+        span_high = max(day_by_date) if day_by_date else None
+        for session in sessions:
+            day_record = day_by_date.get(session)
+            if day_record is None:
+                reason: ChainHistoryReason
+                if (
+                    span_low is None
+                    or span_high is None
+                    or session < span_low
+                    or session > span_high
+                ):
+                    reason = REASON_OUTSIDE_COVERAGE
+                else:
+                    reason = REASON_DATE_NOT_INGESTED
+                raise ChainHistoryError(
+                    f"no observed stored chain for root {symbol} on "
+                    f"{session.isoformat()}: fin3 status=no_data "
+                    f"reason={reason}",
+                    status="no_data",
+                    reason=reason,
+                    manifest=manifest,
+                )
+            if not day_record.extraction_complete:
+                raise ChainHistoryError(
+                    f"stored chain for root {symbol} on {session.isoformat()} "
+                    "reports incomplete extraction; refusing to stream partial books",
+                    status="error",
+                    reason=REASON_INCOMPLETE_EXTRACTION,
+                    manifest=manifest,
+                )
+            if day_record.contract_count == 0:
+                raise ChainHistoryError(
+                    f"no observed stored chain for root {symbol} on "
+                    f"{session.isoformat()}: fin3 status=no_data "
+                    f"reason={REASON_DATE_NOT_INGESTED} "
+                    f"(stored day reason={day_record.reason!r})",
+                    status="no_data",
+                    reason=REASON_DATE_NOT_INGESTED,
+                    manifest=manifest,
+                )
+
+        return iter(
+            _OptionChainStream(
+                storage=self._storage,
+                library=self._library,
+                root=symbol,
+                chunk_groups=_group_sessions(sessions, chunk),
+                manifest=manifest,
+                day_by_date=day_by_date,
+                version=metadata_entry.version,
+                read_columns=read_columns,
+                validation_columns=validation_columns,
+            )
+        )
+
+
+__all__ = [
+    "OptionsDataFetcher",
+    "ChainHistoryError",
+    "ChainResult",
+    "ChainCoverageManifest",
+    "ChainCoverageManifestV2",
+    "OptionsDepthProbeReport",
+    "OptionsLibraryManifest",
+    "read_options_library_manifest",
+]

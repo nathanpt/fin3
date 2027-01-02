@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ContextManager, Protocol, runtime_checkable
 
@@ -11,6 +12,24 @@ from fin3.exceptions import ConfigurationError, StorageError
 
 if TYPE_CHECKING:
     from fin3.config.settings import ClientConfig
+    from fin3.ingest_manifest import IngestManifest
+
+
+@dataclass(frozen=True)
+class StorageMetadata:
+    """Metadata plus storage version read without loading symbol data."""
+
+    metadata: object
+    version: int
+
+
+@dataclass(frozen=True)
+class StorageSnapshot:
+    """One version-consistent data, metadata, and version triple."""
+
+    data: pd.DataFrame
+    metadata: object
+    version: int
 
 
 @runtime_checkable
@@ -43,6 +62,43 @@ class StorageBackend(Protocol):
         columns: list[str] | None = None,
     ) -> tuple[pd.DataFrame, object] | None:
         """Read data and metadata atomically; returns None if absent."""
+        ...
+
+    def read_metadata(
+        self,
+        library: str,
+        symbol: str,
+        *,
+        version: int | None = None,
+    ) -> StorageMetadata | None:
+        """Read metadata and version without loading data; None if absent.
+
+        When *version* is provided, the symbol's current version must equal
+        it; a different current version raises
+        :class:`~fin3.exceptions.SnapshotVersionChangedError`.
+        """
+        ...
+
+    def read_snapshot(
+        self,
+        library: str,
+        symbol: str,
+        date_range: tuple[datetime | None, datetime | None] | None = None,
+        columns: list[str] | None = None,
+        *,
+        version: int | None = None,
+    ) -> StorageSnapshot | None:
+        """Read data, metadata, and version from one consistent snapshot.
+
+        Returns ``None`` when the library or symbol is absent. When *version*
+        is provided, the read is pinned to that version and any current
+        version mismatch raises
+        :class:`~fin3.exceptions.SnapshotVersionChangedError`.
+        """
+        ...
+
+    def read_library_manifest(self, library: str) -> IngestManifest | None:
+        """Read a library's bitemporal ingest manifest strictly read-only."""
         ...
 
     def read(

@@ -4,6 +4,23 @@ All domain exceptions inherit from Fin3Error so consumers can catch
 all fin3 errors with a single ``except Fin3Error`` handler.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from fin3.options_schemas import ChainCoverageManifest, ChainCoverageManifestV2
+
+ChainHistoryStatus = Literal["no_data", "error"]
+ChainHistoryReason = Literal[
+    "root_not_ingested",
+    "outside_ingested_coverage",
+    "date_not_ingested",
+    "incomplete_extraction",
+    "snapshot_version_changed",
+    "corrupt_state",
+]
+
 
 class Fin3Error(Exception):
     """Base exception for all fin3 errors."""
@@ -29,6 +46,58 @@ class StorageError(Fin3Error):
     """ArcticDB / MinIO connectivity or write failure."""
 
 
+class IngestManifestError(StorageError):
+    """Stored library ingest manifest is corrupt, tampered, or inconsistent."""
+
+
+class QuarantineLedgerError(StorageError):
+    """Stored quarantine ledger is corrupt, tampered, or inconsistent."""
+
+
+class SnapshotVersionChangedError(StorageError):
+    """A pinned storage snapshot no longer matches the symbol's current version.
+
+    Raised by version-aware storage reads when a symbol was overwritten or
+    deleted after the caller pinned a version. Callers that need a consistent
+    multi-read snapshot must fail rather than silently mixing versions.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        expected_version: int,
+        actual_version: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.expected_version = expected_version
+        self.actual_version = actual_version
+
+
+class ChainHistoryError(Fin3Error):
+    """A multi-session options history stream failed preflight or mid-stream.
+
+    ``status`` is ``"no_data"`` for absent/out-of-coverage/un-ingested dates
+    and ``"error"`` for incomplete extraction, snapshot-version drift, or
+    corrupt stored state. ``reason`` is the machine-readable code from the
+    closed options-history vocabulary; ``manifest`` carries the parsed
+    coverage manifest whenever one was readable.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: ChainHistoryStatus,
+        reason: ChainHistoryReason,
+        manifest: ChainCoverageManifest | ChainCoverageManifestV2 | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.reason = reason
+        self.manifest = manifest
+
+
 class DataValidationError(Fin3Error):
     """Data failed validation rules.
 
@@ -38,6 +107,15 @@ class DataValidationError(Fin3Error):
     """
 
     rule: str | None = None
+
+
+class DQQuarantineError(DataValidationError):
+    """Ingest DQ checks detected high-severity anomalies and blocked publication."""
+
+    def __init__(self, message: str, *, records: object = ()) -> None:
+        super().__init__(message)
+        self.rule = "dq_quarantine"
+        self.records = records
 
 
 class SchemaValidationError(DataValidationError):

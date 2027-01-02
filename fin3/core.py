@@ -10,9 +10,15 @@ import structlog
 
 from fin3.calendar.exchange import CalendarStrategy
 from fin3.config.settings import ClientConfig
-from fin3.exceptions import BoundaryMismatchError, CostLimitExceededError
+from fin3.exceptions import (
+    BoundaryMismatchError,
+    CostLimitExceededError,
+    DQQuarantineError,
+)
+from fin3.ingest_manifest import LIBRARY_INGEST_DEFAULTS, update_library_manifest
 from fin3.metadata.asset_profile import MetadataStore
 from fin3.providers import ProviderRegistry
+from fin3.quarantine import check_ingest_dq
 from fin3.providers.base import DataProvider
 from fin3.inspect import LibraryOverview, inspect_library
 from fin3.schemas import OHLCV_COLUMNS, AssetType, Resolution, empty_ohlcv, library_name
@@ -459,7 +465,19 @@ class MarketDataFetcher:
             resolution,
         )
 
+        dq_high = check_ingest_dq(
+            self._storage,
+            raw_df,
+            library=lib_name,
+            symbol=symbol,
+        )
         reindexed = _prepare_ohlcv(raw_df, grid, resolution, asset_type=asset_type)
+        if dq_high:
+            raise DQQuarantineError(
+                f"ingest DQ blocked publication for {lib_name}/{symbol}: "
+                + ", ".join(record.record_id for record in dq_high),
+                records=dq_high,
+            )
 
         metadata = _write_metadata(symbol, provider, gap_start, gap_end)
 
@@ -472,6 +490,10 @@ class MarketDataFetcher:
                 reindexed,
                 date_range=(gap_start, gap_end),
                 metadata=metadata,
+            )
+        if lib_name in LIBRARY_INGEST_DEFAULTS:
+            update_library_manifest(
+                self._storage, lib_name, event_start=gap_start
             )
 
         logger.info(

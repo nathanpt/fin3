@@ -23,13 +23,16 @@ from fin3.core import _prepare_ohlcv, _write_metadata
 from fin3.exceptions import (
     ConfigurationError,
     CostLimitExceededError,
+    DQQuarantineError,
     DataValidationError,
     Fin3Error,
     StorageError,
 )
+from fin3.ingest_manifest import LIBRARY_INGEST_DEFAULTS, update_library_manifest
 from fin3.manifest import ResolvedDataset, ResolvedManifest
 from fin3.providers import ProviderRegistry
 from fin3.providers.base import ChainProvider, DataProvider
+from fin3.quarantine import check_ingest_dq
 from fin3.schemas import METADATA_LIBRARY, AssetType, observation_mask
 from fin3.storage.base import StorageBackend, create_storage
 from fin3.utils.validation import validate_storage_artifact
@@ -698,10 +701,21 @@ class ManifestRunner:
             resolution=dataset.resolution,
             asset_type=dataset.asset_type,
         )
-
+        dq_high = check_ingest_dq(
+            self._storage,
+            raw,
+            library=dataset.library,
+            symbol=plan.symbol,
+        )
         prepared = _prepare_ohlcv(
             raw, chunk.stamps, dataset.resolution, asset_type=dataset.asset_type
         )
+        if dq_high:
+            raise DQQuarantineError(
+                f"ingest DQ blocked publication for {dataset.library}/{plan.symbol}: "
+                + ", ".join(record.record_id for record in dq_high),
+                records=dq_high,
+            )
         selected = prepared.loc[chunk.write_stamps]
 
         # An empty or entirely unmappable response must not fabricate a
@@ -771,6 +785,10 @@ class ManifestRunner:
                 merged,
                 date_range=(chunk.write_start, chunk.write_end),
                 metadata=metadata,
+            )
+        if dataset.library in LIBRARY_INGEST_DEFAULTS:
+            update_library_manifest(
+                self._storage, dataset.library, event_start=chunk.write_start
             )
         return len(merged)
 

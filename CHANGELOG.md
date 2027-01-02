@@ -3,10 +3,85 @@
 All notable changes to fin3 are documented here. Versions follow 0.x minor
 bumps for new features; dates are UTC.
 
-## Unreleased
+## 0.7.0 — 2027-01-02
+
+> **Verification note:** Verified offline on 2027-01-02 with the full unit
+> suite (1,391 passed, 2 skipped, 39 integration tests deselected), `ruff`,
+> strict `mypy`, offline `scripts/verify.py all` (3 passed), and strict MkDocs
+> build. Live NAS AIStor checks/migration, paid provider/O5 probes, and the
+> live `dev2` benchmark are **owner-gated / unverified** and were not run for
+> this release. The zero-ArcticDB CI job is covered by CI and was not rerun
+> locally.
 
 ### Added
 
+- **Range-chunked options history streaming (H1–H6)**:
+  - Added `OptionsDataFetcher.iter_chains(root, start, end, *, chunk="month",
+    columns=None)` yielding observed per-day `ChainResult` objects in ascending
+    XNYS session order. Preflight is metadata-only; reads are pinned to one
+    stored version and manifest; each bounded calendar chunk is decoded and
+    validated once. Missing/un-ingested dates, incomplete extraction, version
+    drift, and corrupt state raise typed `ChainHistoryError` with `status`,
+    `reason`, and `manifest`.
+  - Added closed column projection for streaming: only Greeks
+    (`delta`/`gamma`/`theta`/`vega`/`rho`/`theoretical`) and raw timestamp
+    strings (`bid_timestamp_raw`/`ask_timestamp_raw`/`tradetime`) may be
+    omitted; every mandatory identity, quote, volume/OI/IV, UTC timestamp, and
+    hygiene-flag column is retained and validated in canonical order.
+  - Added additive `StorageBackend.read_metadata()` and
+    `StorageBackend.read_snapshot()` primitives with `StorageMetadata` /
+    `StorageSnapshot` and `SnapshotVersionChangedError` across ArcticDB,
+    Parquet, and Memory backends. Existing `read`, `read_with_metadata`,
+    `list_symbols`, `OptionsDataFetcher.read_chain`, and stored
+    `ChainCoverageManifest` v1 payloads remain backward-compatible.
+- **Options metadata v2, provider generalization, and depth probing (D8)**:
+  - Added forward-only `ChainCoverageManifestV2` (`schema_version: 2`,
+    `extra="forbid"`) with the closed `conventions_provenance` map
+    (`{value, verification_status, evidence_ref}`), closed enums for
+    `snapshot_clock`, `naive_quote_timezone`, `multiplier_source`,
+    `standard_contract_flag`, `strike_adjustment_basis`, `oi_clearing_date`,
+    `volume_convention`, `zero_quote_meaning`, `survivorship_status`, and
+    `occ_adjustments_in_window`; v1 `ChainCoverageManifest` and
+    `CHAIN_CONVENTIONS` are untouched.
+  - Added verified-provenance checks (`evidence_ref` required when status is
+    not `unverified`, `near_eod_1546_et` requires `underlying_snapshot_price`,
+    `occ_adjustments_in_window` is null unless verified, empty tuple requires
+    verified provenance) and tightened standard-contract classification
+    against non-100 multipliers/adjusted roots.
+  - Added closed options provider registry (`eodhd_options` ->
+    `options-eod-eodhd`, `orats_eod` -> `options-eod-orats`) with
+    `OptionsDataFetcher(..., provider=...)`; reads remain provider-free and
+    unimplemented ORATS backfill fails explicitly.
+  - Added read-only multi-root `OptionsLibraryManifest` /
+    `read_options_library_manifest()` and bounded O5 contract-sample
+    `OptionsDataFetcher.probe_depth()` with hard `max_requests` enforcement;
+    EODHD exposes `get_instrument_bounds_with_usage()`. Existing backfills
+    default to v1 compatibility; `backfill(..., manifest_version=2, ...)`
+    emits v2 explicitly and preserves v2 on merge.
+- **Bitemporal library ingest manifests (M1–M3)**:
+  - Added `IngestManifest` (`schema_version: 1`) with canonical
+    `manifest_digest`, `previous_manifest_digest`, `restatement_detected`,
+    `total_row_count`, canonical `+00:00` timestamps, and strict closed
+    provider/price-basis validation.
+  - Manifests are stored under `fin3-metadata` reserved keys
+    `__ingest_manifest__<library>`, leaving data-library `list_symbols()`
+    unchanged; `read_library_manifest()` is strictly read-only and returns
+    `None` for unmigrated libraries; write paths in `MarketDataFetcher`,
+    `ManifestRunner`, and `OptionsDataFetcher` advance manifests only after
+    verified data writes.
+  - Added `read_symbol_revision_summary()` and initial production defaults for
+    the seven locked libraries.
+- **Ingest DQ checks and append-only quarantine ledger (Q1–Q3)**:
+  - Added read-only `scan_library_dq()` / `evaluate_frame_dq()` covering
+    bad ticks, split-adjustment glitches, missing sessions, naive/non-UTC
+    timestamps, stale/crossed quotes, trailing delisted padding, provider-seam
+    conflicts, and incomplete extractions; high-severity ingest findings block
+    publication.
+  - Added `QuarantineRecord` (`schema_version: 1`, including
+    `supersedes_record_id`), append-only ledger under `fin3-metadata`
+    `__dq_quarantine_ledger__`, canonical `(library, symbol, detected_at_utc,
+    record_id)` ordering, `ledger_digest`, `read_quarantine_ledger()`, and
+    `freshness_drift_summary()`.
 - **Pluggable storage backends with local Parquet and pure in-memory defaults**:
   - Added `StorageBackend` (`Protocol`) and `create_storage(config)` router in
     `fin3.storage.base` (re-exported from `fin3` and `fin3.storage`).

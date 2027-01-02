@@ -14,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from fin3.exceptions import SnapshotVersionChangedError
 from fin3.metadata.asset_profile import MetadataStore
 from fin3.options_schemas import (
     CHAIN_CONVENTIONS,
@@ -94,6 +95,73 @@ class TestStorageBackendConformance:
         assert pair is not None
         _, loaded_meta = pair
         assert loaded_meta is None
+
+    def test_read_metadata_and_snapshot_round_trip(
+        self, backend: StorageBackend
+    ) -> None:
+        df = make_ohlcv("2024-01-02 09:30", periods=5, freq="1min")
+        meta = {"provider": "yahoo", "count": 5}
+        backend.write("test-lib", "AAPL", df, metadata=meta)
+
+        meta_entry = backend.read_metadata("test-lib", "AAPL")
+        assert meta_entry is not None
+        assert meta_entry.metadata == meta
+        assert isinstance(meta_entry.version, int)
+
+        snapshot = backend.read_snapshot("test-lib", "AAPL")
+        assert snapshot is not None
+        assert snapshot.metadata == meta
+        assert snapshot.version == meta_entry.version
+        pd.testing.assert_frame_equal(
+            snapshot.data, df, check_exact=True, check_freq=False
+        )
+
+        # Existing read_with_metadata contract remains unchanged.
+        pair = backend.read_with_metadata("test-lib", "AAPL")
+        assert pair is not None
+        pd.testing.assert_frame_equal(
+            pair[0], df, check_exact=True, check_freq=False
+        )
+        assert pair[1] == meta
+
+    def test_snapshot_version_change_is_rejected(
+        self, backend: StorageBackend
+    ) -> None:
+        first = make_ohlcv("2024-01-02 09:30", periods=3, freq="1min")
+        second = make_ohlcv(
+            "2024-01-02 09:30", periods=3, freq="1min", base_price=200.0
+        )
+        backend.write("test-lib", "AAPL", first, metadata={"revision": 1})
+        first_meta = backend.read_metadata("test-lib", "AAPL")
+        assert first_meta is not None
+        backend.write("test-lib", "AAPL", second, metadata={"revision": 2})
+        second_meta = backend.read_metadata("test-lib", "AAPL")
+        assert second_meta is not None
+        assert second_meta.version > first_meta.version
+
+        with pytest.raises(SnapshotVersionChangedError) as meta_exc:
+            backend.read_metadata("test-lib", "AAPL", version=first_meta.version)
+        assert meta_exc.value.expected_version == first_meta.version
+        assert meta_exc.value.actual_version == second_meta.version
+
+        with pytest.raises(SnapshotVersionChangedError):
+            backend.read_snapshot("test-lib", "AAPL", version=first_meta.version)
+
+        pinned = backend.read_snapshot(
+            "test-lib", "AAPL", version=second_meta.version
+        )
+        assert pinned is not None
+        assert pinned.version == second_meta.version
+        assert pinned.metadata == {"revision": 2}
+        pd.testing.assert_frame_equal(
+            pinned.data, second, check_exact=True, check_freq=False
+        )
+
+    def test_read_metadata_and_snapshot_absent_return_none(
+        self, backend: StorageBackend
+    ) -> None:
+        assert backend.read_metadata("ghost-lib", "AAPL") is None
+        assert backend.read_snapshot("ghost-lib", "AAPL") is None
 
     def test_options_chain_frame_and_manifest_round_trip(
         self, backend: StorageBackend
@@ -260,6 +328,8 @@ class TestStorageBackendConformance:
         assert backend.list_symbols(lib) == []
         assert backend.read(lib, "AAPL") is None
         assert backend.read_with_metadata(lib, "AAPL") is None
+        assert backend.read_metadata(lib, "AAPL") is None
+        assert backend.read_snapshot(lib, "AAPL") is None
         assert backend.get_symbol_size(lib, "AAPL") == 0
         assert backend.get_library_size(lib) == 0
         assert backend.get_segment_count(lib, "AAPL") == 0

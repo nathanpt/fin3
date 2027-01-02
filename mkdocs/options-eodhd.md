@@ -36,11 +36,88 @@ result.data      # chain DataFrame (see schema below)
 result.manifest  # ChainCoverageManifest of the stored snapshot
 ```
 
-`fin3.RequestLimitExceededError` (attributes `requests_used`,
-`max_requests`) is raised before work that would breach the per-run cap.
-Reads never resolve an API key, construct a provider, acquire a write
-lock, or create anything; a read of an absent root issues no writes at
-all.
+ `fin3.RequestLimitExceededError` (attributes `requests_used`,
+ `max_requests`) is raised before work that would breach the per-run cap.
+ Reads never resolve an API key, construct a provider, acquire a write
+ lock, or create anything; a read of an absent root issues no writes at
+ all.
+
+### Range-chunked history streaming
+
+For multi-year roots, iterate observed per-day chains instead of reading the
+whole root symbol at once:
+
+```python
+for result in fetcher.iter_chains(
+    "SHY",
+    date(2023, 12, 29),
+    date(2026, 11, 6),
+    chunk="month",          # "day" | "week" | "month" | "quarter"
+    columns=None,           # None = full canonical CHAIN_COLUMNS
+):
+    result.status           # always "observed"
+    result.data             # one session's chain DataFrame
+    result.manifest         # the pinned ChainCoverageManifest
+```
+
+- Strictly read-only: no provider resolution, locks, writes, or library
+  creation.
+- Preflight is metadata-only. Every XNYS session in inclusive `[start, end]`
+  must have a complete, observed coverage record; results are yielded in
+  ascending `as_of` order. Zero-row and non-session chunks are never yielded.
+- The stream pins one stored version and manifest. Each bounded calendar chunk
+  is read through the storage snapshot API, decoded, schema-validated, and
+  manifest-checked exactly once. If storage changes mid-stream, the stream
+  fails loud.
+- Failures raise `fin3.ChainHistoryError` with `status`, `reason`, and
+  `manifest` attributes. Reasons are `root_not_ingested`,
+  `outside_ingested_coverage`, `date_not_ingested` (`status="no_data"`), or
+  `incomplete_extraction`, `snapshot_version_changed`, `corrupt_state`
+  (`status="error"`).
+- **Projection (`columns`)**: `None` returns the full canonical `CHAIN_COLUMNS`
+  schema (use this for content hashing). A projected request may omit only the
+  closed non-critical set — Greeks (`delta`, `gamma`, `theta`, `vega`, `rho`,
+  `theoretical`) and raw timestamp strings (`bid_timestamp_raw`,
+  `ask_timestamp_raw`, `tradetime`). Every mandatory identity/OSI/strike/
+  expiry/right/multiplier/standard-contract field, quote/size/midpoint/last,
+  volume, open interest, implied volatility, UTC timestamp, and hygiene flag
+  must be retained; projected frames are returned in canonical order and pass
+  the same validation contract.
+ - Stored `ChainCoverageManifest` `schema_version=1` payloads and the existing
+   `read_chain`/`ArcticStorage.read`/`list_symbols` APIs are unchanged.
+
+### Metadata v2, provider registry, and multi-root summary
+
+New forward-only root manifests may use `ChainCoverageManifestV2`
+(`schema_version: 2`, `extra="forbid"`). v1 `ChainCoverageManifest` and
+`CHAIN_CONVENTIONS` stay frozen for existing stored roots.
+
+- `conventions_provenance` is the single authoritative map: each closed key
+  maps to `{value, verification_status, evidence_ref}`. `verification_status`
+  is one of `verified_vendor_doc`, `verified_empirical_probe`,
+  `bounded_assumption`, `unverified`; `evidence_ref` must be nonblank whenever
+  status is not `unverified`.
+- Closed convention values cover `snapshot_clock`, `naive_quote_timezone`,
+  `multiplier_source`, `standard_contract_flag`, `strike_adjustment_basis`,
+  `oi_clearing_date`, `volume_convention`, `zero_quote_meaning`,
+  `survivorship_status`, and `occ_adjustments_in_window`.
+- `occ_adjustments_in_window` is `null` when unverified; an empty tuple is
+  accepted only with verified provenance and nonblank evidence.
+- `near_eod_1546_et` requires a finite positive `underlying_snapshot_price`.
+- Closed provider registry: `eodhd_options -> options-eod-eodhd`,
+  `orats_eod -> options-eod-orats`. `OptionsDataFetcher(config, provider=...)`
+  selects the provider-named library; reads remain provider-free. The ORATS
+  client is not implemented yet, so `orats_eod` backfill raises
+  `ConfigurationError` while read-only paths work.
+- `OptionsDataFetcher.read_library_manifest()` (or
+  `read_options_library_manifest()`) returns a read-only
+  `OptionsLibraryManifest` summarizing each ingested root: bounds, observed/
+  missing/incomplete session counts, and canonical `root_manifest_digest`.
+- `OptionsDataFetcher.probe_depth(root, contracts, max_requests=10, ...)` runs
+  a bounded contract-sample depth probe (never a full root-day) using
+  `get_instrument_bounds[_with_usage]`; it reports earliest/latest dates,
+  2020-03/2022 availability, pre-expiry expired-worthless witness candidates,
+  and optional request/cost extrapolation. Live paid probes remain owner-gated.
 
 ## DataFrame schema
 
@@ -84,12 +161,17 @@ explicitly unverified (multiplier unavailable, snapshot clock
 unverified, OI clearing date unverified, price basis
 as-published-unverified-adjustments, and so on).
 
-**A day with `scope="contracts"` is a partial selection.** `read_chain`
-still returns `status="observed"` for it — inspect the day's coverage
-record and do not treat it as a full chain. Even `scope="root"` means
-all source queries were exhausted, not independently proven as-of
-listing completeness; survivorship/omitted-listing behavior of the
-source is unverified.
+ **A day with `scope="contracts"` is a partial selection.** `read_chain`
+ still returns `status="observed"` for it — inspect the day's coverage
+ record and do not treat it as a full chain. Even `scope="root"` means
+ all source queries were exhausted, not independently proven as-of
+ listing completeness; survivorship/omitted-listing behavior of the
+ source is unverified.
+
+`iter_chains` uses the same v1 manifest as its pinned coverage contract.
+Storage backends expose additive `read_metadata()` and `read_snapshot()`
+primitives (metadata-only reads and version-pinned data reads) while existing
+`read` and `read_with_metadata` behavior stays unchanged.
 
 ## Backfill semantics
 
@@ -234,10 +316,16 @@ trailing slash trimmed), `timeout=30.0`, `per_run_max_requests=200`,
   applicability and permission for public short-quote emission are
   **unverified**; fin3 therefore publishes no paid quotes and claims no
   redistribution rights beyond private non-commercial use.
-- Explicitly unverified (recorded as such in the manifest): exact
-  snapshot clock, naive quote timezone, OI clearing-date convention,
-  volume convention, zero-quote meaning, survivorship status, and the
-  vendor's adjustment convention for historical prices/strikes.
+ - Explicitly unverified (recorded as such in the manifest): exact
+   snapshot clock, naive quote timezone, OI clearing-date convention,
+   volume convention, zero-quote meaning, survivorship status, and the
+   vendor's adjustment convention for historical prices/strikes.
+ - Streaming support: `OptionsDataFetcher.iter_chains` plus versioned
+   `StorageBackend.read_metadata`/`read_snapshot` primitives and closed column
+   projection; existing stored v1 manifests remain readable unchanged.
+- D8 metadata support: `ChainCoverageManifestV2` evidence-backed provenance,
+  provider registry, multi-root library summary, and bounded depth probe;
+  verified OCC/clock evidence and live probes remain owner-gated.
 
 finlab (or any consumer) points at this dataset purely via its own
 `ClientConfig` — its own MinIO endpoint/credentials and the movable

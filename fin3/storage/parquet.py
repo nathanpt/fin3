@@ -23,8 +23,13 @@ import pyarrow.parquet as pq
 import structlog
 
 from fin3.config.settings import LockConfig
-from fin3.exceptions import StorageError
-from fin3.storage.base import apply_range_update, slice_date_range
+from fin3.exceptions import SnapshotVersionChangedError, StorageError
+from fin3.storage.base import (
+    StorageMetadata,
+    StorageSnapshot,
+    apply_range_update,
+    slice_date_range,
+)
 from fin3.storage.locking import SymbolLock
 
 logger = structlog.get_logger(__name__)
@@ -32,6 +37,7 @@ logger = structlog.get_logger(__name__)
 _META_KEY = b"fin3:metadata"
 _SCHEMA_VERSION_KEY = b"fin3:schema_version"
 _SCHEMA_VERSION = b"1"
+_VERSION_KEY = b"fin3:version"
 _PANDAS_META_KEY = b"pandas"
 _DEFAULT_ROW_GROUP_SIZE = 100_000
 _SAFE_SYMBOL_CHARS = "A-Za-z0-9._-"
@@ -69,6 +75,20 @@ def _encode_symbol(symbol: str) -> str:
 def _decode_symbol(stem: str) -> str:
     """Decode a filename stem produced by :func:`_encode_symbol`."""
     return unquote(stem)
+
+
+def _parse_version(raw_meta: dict[bytes, bytes]) -> int:
+    """Parse the embedded storage version; pre-version files are version 0."""
+    raw = raw_meta.get(_VERSION_KEY)
+    if raw is None:
+        return 0
+    try:
+        version = int(raw.decode("ascii"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise StorageError("Parquet file carries invalid fin3 version metadata") from exc
+    if version < 0:
+        raise StorageError("Parquet file carries negative fin3 version metadata")
+    return version
 
 
 class ParquetStorage:
@@ -143,8 +163,10 @@ class ParquetStorage:
         symbol: str,
         data: pd.DataFrame,
         metadata: dict[str, Any] | None,
+        *,
+        version: int,
     ) -> None:
-        """Serialize *data* and *metadata* into one Parquet file atomically."""
+        """Serialize *data*, *metadata*, and *version* atomically."""
         lib_dir = self._library_dir(library)
         target = self._symbol_path(library, symbol)
         try:
@@ -156,6 +178,7 @@ class ParquetStorage:
             table = pa.Table.from_pandas(data, preserve_index=True)
             existing_meta = dict(table.schema.metadata or {})
             existing_meta[_SCHEMA_VERSION_KEY] = _SCHEMA_VERSION
+            existing_meta[_VERSION_KEY] = str(version).encode("ascii")
             if metadata is not None:
                 existing_meta[_META_KEY] = json.dumps(
                     metadata, separators=(",", ":")
@@ -190,19 +213,32 @@ class ParquetStorage:
                 f"Failed to write Parquet file for {library}/{symbol}"
             ) from exc
 
-    def read_with_metadata(
+    def _current_version(self, library: str, symbol: str) -> int:
+        """Return the symbol's current version, or -1 when it is absent."""
+        path = self._symbol_path(library, symbol)
+        if not path.is_file():
+            return -1
+        try:
+            parquet_file = pq.ParquetFile(path)  # type: ignore[no-untyped-call]
+            raw_meta = parquet_file.schema_arrow.metadata or {}
+            return _parse_version(raw_meta)
+        except StorageError:
+            raise
+        except Exception as exc:
+            raise StorageError(
+                f"Failed to read Parquet metadata for {library}/{symbol}"
+            ) from exc
+
+    def _read_entry(
         self,
         library: str,
         symbol: str,
-        date_range: tuple[datetime | None, datetime | None] | None = None,
-        columns: list[str] | None = None,
-    ) -> tuple[pd.DataFrame, object] | None:
-        """Read data and embedded metadata from one Parquet file handle.
-
-        Returns ``None`` if the library or symbol does not exist. Because both
-        data and ``fin3:metadata`` live inside one atomically replaced Parquet
-        file, callers never observe a torn read between data and metadata.
-        """
+        date_range: tuple[datetime | None, datetime | None] | None,
+        columns: list[str] | None,
+        *,
+        expected_version: int | None,
+    ) -> StorageSnapshot | None:
+        """Read one atomic Parquet entry with its metadata and version."""
         path = self._symbol_path(library, symbol)
         if not path.is_file():
             return None
@@ -211,10 +247,19 @@ class ParquetStorage:
             parquet_file = pq.ParquetFile(path)  # type: ignore[no-untyped-call]
             arrow_schema = parquet_file.schema_arrow
             raw_meta = arrow_schema.metadata or {}
+            version = _parse_version(raw_meta)
 
             metadata: object = None
             if _META_KEY in raw_meta:
                 metadata = json.loads(raw_meta[_META_KEY].decode("utf-8"))
+
+            if expected_version is not None and version != expected_version:
+                raise SnapshotVersionChangedError(
+                    f"stored snapshot {library}/{symbol} is at version {version}, "
+                    f"not pinned version {expected_version}",
+                    expected_version=expected_version,
+                    actual_version=version,
+                )
 
             read_cols: list[str] | None = None
             if columns is not None:
@@ -248,7 +293,80 @@ class ParquetStorage:
         if columns is not None:
             df = df[columns]
         df = slice_date_range(df, date_range, library=library, symbol=symbol)
-        return (df, metadata)
+        return StorageSnapshot(data=df, metadata=metadata, version=version)
+
+    def read_with_metadata(
+        self,
+        library: str,
+        symbol: str,
+        date_range: tuple[datetime | None, datetime | None] | None = None,
+        columns: list[str] | None = None,
+    ) -> tuple[pd.DataFrame, object] | None:
+        """Read data and embedded metadata from one Parquet file handle.
+
+        Returns ``None`` if the library or symbol does not exist. Because both
+        data and ``fin3:metadata`` live inside one atomically replaced Parquet
+        file, callers never observe a torn read between data and metadata.
+        """
+        entry = self._read_entry(
+            library, symbol, date_range, columns, expected_version=None
+        )
+        if entry is None:
+            return None
+        return (entry.data, entry.metadata)
+
+    def read_metadata(
+        self,
+        library: str,
+        symbol: str,
+        *,
+        version: int | None = None,
+    ) -> StorageMetadata | None:
+        """Read embedded metadata and version without loading symbol rows."""
+        path = self._symbol_path(library, symbol)
+        if not path.is_file():
+            return None
+        try:
+            parquet_file = pq.ParquetFile(path)  # type: ignore[no-untyped-call]
+            raw_meta = parquet_file.schema_arrow.metadata or {}
+            current = _parse_version(raw_meta)
+            metadata: object = None
+            if _META_KEY in raw_meta:
+                metadata = json.loads(raw_meta[_META_KEY].decode("utf-8"))
+        except StorageError:
+            raise
+        except Exception as exc:
+            raise StorageError(
+                f"Failed to read Parquet metadata for {library}/{symbol}"
+            ) from exc
+        if version is not None and version != current:
+            raise SnapshotVersionChangedError(
+                f"stored snapshot {library}/{symbol} is at version {current}, "
+                f"not pinned version {version}",
+                expected_version=version,
+                actual_version=current,
+            )
+        return StorageMetadata(metadata=metadata, version=current)
+
+    def read_snapshot(
+        self,
+        library: str,
+        symbol: str,
+        date_range: tuple[datetime | None, datetime | None] | None = None,
+        columns: list[str] | None = None,
+        *,
+        version: int | None = None,
+    ) -> StorageSnapshot | None:
+        """Read data, embedded metadata, and version from one Parquet file."""
+        return self._read_entry(
+            library, symbol, date_range, columns, expected_version=version
+        )
+
+    def read_library_manifest(self, library: str) -> Any:
+        """Read a library's bitemporal ingest manifest strictly read-only."""
+        from fin3.ingest_manifest import read_library_manifest
+
+        return read_library_manifest(self, library)
 
     def read(
         self,
@@ -273,7 +391,8 @@ class ParquetStorage:
         metadata: dict[str, Any] | None = None,
     ) -> None:
         """Write (create or overwrite) *data* and optional *metadata*."""
-        self._write_atomic(library, symbol, data, metadata)
+        version = self._current_version(library, symbol) + 1
+        self._write_atomic(library, symbol, data, metadata, version=version)
         logger.info("storage.write", library=library, symbol=symbol, rows=len(data))
 
     def update(
@@ -290,7 +409,8 @@ class ParquetStorage:
         merged = apply_range_update(
             existing_df, data, date_range, library=library, symbol=symbol
         )
-        self._write_atomic(library, symbol, merged, metadata)
+        version = self._current_version(library, symbol) + 1
+        self._write_atomic(library, symbol, merged, metadata, version=version)
         logger.info("storage.update", library=library, symbol=symbol, rows=len(data))
 
     def delete_symbol(self, library: str, symbol: str) -> None:

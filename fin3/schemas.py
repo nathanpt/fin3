@@ -11,7 +11,7 @@ import pandas as pd
 if TYPE_CHECKING:
     from fin3.calendar.exchange import CalendarStrategy
 
-from fin3.options_schemas import OPTIONS_EOD_LIBRARY
+from fin3.options_schemas import options_library_for_provider
 
 OHLCV_COLUMNS = ("open", "high", "low", "close", "volume")
 """Tuple of canonical OHLCV column names used throughout fin3."""
@@ -125,10 +125,14 @@ def library_name(asset_type: AssetType, resolution: Resolution, provider: str) -
     enum-value fallback.
     """
     if asset_type is AssetType.OPTIONS:
-        if resolution is Resolution.ONE_DAY and provider == "eodhd_options":
-            return OPTIONS_EOD_LIBRARY
+        if resolution is Resolution.ONE_DAY:
+            try:
+                return options_library_for_provider(provider)
+            except ValueError:
+                pass
         raise ValueError(
-            "options EOD uses provider eodhd_options and OptionsDataFetcher"
+            "options EOD uses provider eodhd_options or orats_eod and "
+            "OptionsDataFetcher"
         )
     _ASSET_PREFIX: dict[AssetType, str] = {
         AssetType.EQUITY_US: "equities",

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fin3"
-version = "0.6.0"
+version = "0.7.0"
 description = "Declarative financial time-series data library for fetching, validating, storing, and retrieving OHLCV bars as pandas DataFrames"
 readme = "README.md"
 license = "Apache-2.0"

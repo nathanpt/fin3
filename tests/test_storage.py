@@ -117,6 +117,23 @@ class TestArcticStorage:
         item = lib.read("AAPL")
         assert item.metadata == meta
 
+    def test_read_metadata_does_not_load_symbol_data(
+        self, storage: ArcticStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        df = make_ohlcv("2024-01-02 09:30", periods=5, freq="1min")
+        meta = {"test_key": "test_value"}
+        storage.write("test-lib", "AAPL", df, metadata=meta)
+        cached_lib = storage._library_cache["test-lib"]
+
+        def forbidden_read(*args: object, **kwargs: object) -> object:
+            raise AssertionError("read_metadata must not load symbol data")
+
+        monkeypatch.setattr(cached_lib, "read", forbidden_read)
+        entry = storage.read_metadata("test-lib", "AAPL")
+        assert entry is not None
+        assert entry.metadata == meta
+        assert isinstance(entry.version, int)
+
 
 class TestArcticStorageEdgeCases:
     def test_arctic_property_empty_raises(self, minio_config: MinioConfig) -> None:

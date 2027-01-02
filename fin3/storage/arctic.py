@@ -27,7 +27,12 @@ else:
         sum_sizes = None
 
 from fin3.config.settings import ClientConfig, LockConfig, MinioConfig
-from fin3.exceptions import ConfigurationError, StorageError
+from fin3.exceptions import (
+    ConfigurationError,
+    SnapshotVersionChangedError,
+    StorageError,
+)
+from fin3.storage.base import StorageMetadata, StorageSnapshot
 from fin3.storage.locking import SymbolLock
 
 logger = structlog.get_logger(__name__)
@@ -480,6 +485,109 @@ class ArcticStorage:
             return None
         except Exception as exc:
             raise StorageError(f"Failed to read {library}/{symbol}") from exc
+
+    def read_metadata(
+        self,
+        library: str,
+        symbol: str,
+        *,
+        version: int | None = None,
+    ) -> StorageMetadata | None:
+        """Read ArcticDB metadata and version without loading symbol rows.
+
+        Returns ``None`` when the library or symbol is absent. When *version*
+        is supplied, the current version must equal it; otherwise
+        :class:`SnapshotVersionChangedError` is raised.
+        """
+        lib = self._get_existing_library(library)
+        if lib is None:
+            return None
+        try:
+            with _suppress_blockmanager_warning():
+                item = lib.read_metadata(symbol)
+        except adb.exceptions.NoDataFoundException:
+            return None
+        except Exception as exc:
+            raise StorageError(
+                f"Failed to read metadata for {library}/{symbol}"
+            ) from exc
+        current = int(item.version)
+        if version is not None and current != version:
+            raise SnapshotVersionChangedError(
+                f"stored snapshot {library}/{symbol} is at version {current}, "
+                f"not pinned version {version}",
+                expected_version=version,
+                actual_version=current,
+            )
+        return StorageMetadata(metadata=item.metadata, version=current)
+
+    def read_snapshot(
+        self,
+        library: str,
+        symbol: str,
+        date_range: tuple[datetime | None, datetime | None] | None = None,
+        columns: list[str] | None = None,
+        *,
+        version: int | None = None,
+    ) -> StorageSnapshot | None:
+        """Read data, metadata, and version from one ArcticDB version.
+
+        When *version* is supplied, the current version is verified first and
+        the data read is pinned with ``as_of=version``. A concurrent overwrite,
+        deletion, or pruning of that version raises
+        :class:`SnapshotVersionChangedError`.
+        """
+        lib = self._get_existing_library(library)
+        if lib is None:
+            return None
+        if version is not None:
+            pinned = self.read_metadata(library, symbol, version=version)
+            if pinned is None:
+                return None
+        try:
+            kwargs: dict[str, Any] = {}
+            if date_range is not None:
+                kwargs["date_range"] = date_range
+            if columns is not None:
+                kwargs["columns"] = columns
+            if version is not None:
+                kwargs["as_of"] = version
+            with _suppress_blockmanager_warning():
+                result = lib.read(symbol, **kwargs)
+        except (adb.exceptions.NoSuchVersionException, adb.exceptions.NoDataFoundException) as exc:
+            if version is None:
+                return None
+            actual_version: int | None = None
+            with contextlib.suppress(Exception):
+                current_item = lib.read_metadata(symbol)
+                actual_version = int(current_item.version)
+            raise SnapshotVersionChangedError(
+                f"stored snapshot {library}/{symbol} is no longer available at "
+                f"pinned version {version}",
+                expected_version=version,
+                actual_version=actual_version,
+            ) from exc
+        except Exception as exc:
+            raise StorageError(f"Failed to read {library}/{symbol}") from exc
+        actual_version = int(result.version)
+        if version is not None and actual_version != version:
+            raise SnapshotVersionChangedError(
+                f"stored snapshot {library}/{symbol} returned version "
+                f"{actual_version}, not pinned version {version}",
+                expected_version=version,
+                actual_version=actual_version,
+            )
+        return StorageSnapshot(
+            data=result.data,
+            metadata=result.metadata,
+            version=actual_version,
+        )
+
+    def read_library_manifest(self, library: str) -> Any:
+        """Read a library's bitemporal ingest manifest strictly read-only."""
+        from fin3.ingest_manifest import read_library_manifest
+
+        return read_library_manifest(self, library)
 
     def read(
         self,

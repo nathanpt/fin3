@@ -7,18 +7,20 @@ judged by volume semantics.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 import pandas as pd
 
 from fin3.exceptions import SchemaValidationError
 from fin3.options_schemas import (
-    CHAIN_COLUMNS,
     CHAIN_INDEX_NAMES,
     _BOOL_COLUMNS,
     _FLOAT_COLUMNS,
     _STRING_COLUMNS,
     _UTC_TIMESTAMP_COLUMNS,
     parse_osi_contract,
+    project_chain_columns,
 )
 
 
@@ -49,7 +51,12 @@ def compute_quote_flags(
 
 
 def standard_contract_heuristic(
-    osi_root: str, underlying_root: str, expiration_type: str | None
+    osi_root: str,
+    underlying_root: str,
+    expiration_type: str | None,
+    *,
+    multiplier: float | None = None,
+    adjusted_osi_roots: frozenset[str] = frozenset(),
 ) -> bool:
     """Label a contract "standard" by heuristic only.
 
@@ -64,11 +71,20 @@ def standard_contract_heuristic(
       weekly/monthly have non-100 multipliers but flag True.
     - False negatives: genuinely standard contracts whose vendor
       expiration_type is null or unexpectedly labelled flag False.
+    - ``multiplier``, when provided and non-null, must equal 100; any other
+      deliverable size (e.g. 10) is never standard. An ``osi_root`` listed in
+      ``adjusted_osi_roots`` is likewise never standard.
     """
     return (
         osi_root == underlying_root
         and bool(underlying_root.isalpha())
         and expiration_type in ("weekly", "monthly")
+        and osi_root not in adjusted_osi_roots
+        and (
+            multiplier is None
+            or bool(pd.isna(multiplier))
+            or float(multiplier) == 100.0
+        )
     )
 
 
@@ -88,7 +104,9 @@ _INTEGRAL_COLUMNS = ("bid_size", "ask_size", "volume", "open_interest")
 _GREEK_COLUMNS = ("delta", "gamma", "theta", "vega", "rho")
 
 
-def validate_chain_frame(frame: pd.DataFrame) -> None:
+def validate_chain_frame(
+    frame: pd.DataFrame, *, columns: Sequence[str] | None = None
+) -> None:
     """Validate the structural chain contract; raise on the first failure.
 
     Checks exact columns and dtypes, the sorted/unique
@@ -97,12 +115,18 @@ def validate_chain_frame(frame: pd.DataFrame) -> None:
     (signed Greeks are legal), and the consistency of the derived quote
     flags. Missing financial values stay null — no filling, clamping, or
     IV ceiling is imposed here or anywhere downstream.
+
+    ``columns=None`` requires the exact full canonical ``CHAIN_COLUMNS``
+    schema. A projected request is validated against the closed projection
+    contract in :func:`fin3.options_schemas.project_chain_columns`; every
+    mandatory field and all quote-hygiene flags are still checked.
     """
-    columns = [str(c) for c in frame.columns]
-    if columns != list(CHAIN_COLUMNS):
+    expected_columns = project_chain_columns(columns)
+    actual_columns = [str(c) for c in frame.columns]
+    if actual_columns != list(expected_columns):
         raise SchemaValidationError(
-            "chain columns mismatch: expected exact CHAIN_COLUMNS order, got "
-            f"{columns}"
+            "chain columns mismatch: expected "
+            f"{list(expected_columns)!r} order, got {actual_columns!r}"
         )
     if not isinstance(frame.index, pd.MultiIndex):
         raise SchemaValidationError("chain index must be a MultiIndex")
@@ -201,6 +225,8 @@ def _check_identity(frame: pd.DataFrame) -> None:
 
 def _check_numeric_domain(frame: pd.DataFrame) -> None:
     for column in _NONNEGATIVE_PRICE_COLUMNS:
+        if column not in frame.columns:
+            continue
         values = frame[column].to_numpy(dtype="float64", na_value=np.nan)
         finite = np.isfinite(values) | np.isnan(values)
         if not finite.all():
@@ -213,6 +239,8 @@ def _check_numeric_domain(frame: pd.DataFrame) -> None:
                 f"column {column!r} contains negative non-null values"
             )
     for column in _INTEGRAL_COLUMNS:
+        if column not in frame.columns:
+            continue
         values = frame[column].to_numpy(dtype="float64", na_value=np.nan)
         present = ~np.isnan(values)
         integral = np.isclose(values[present], np.round(values[present]), rtol=0, atol=0)
@@ -225,6 +253,8 @@ def _check_numeric_domain(frame: pd.DataFrame) -> None:
                 f"column {column!r} contains negative non-null values"
             )
     for column in _GREEK_COLUMNS:
+        if column not in frame.columns:
+            continue
         values = frame[column].to_numpy(dtype="float64", na_value=np.nan)
         if not (np.isfinite(values) | np.isnan(values)).all():
             raise SchemaValidationError(
